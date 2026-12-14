@@ -16,13 +16,13 @@ namespace EnglishDictationTool
         public string kind { get; set; }
         public DateTime createdAt { get; set; }
         public int fileCount { get; set; }
+        public Dictionary<string, string> sha256 { get; set; }
     }
 
     internal sealed class BackupService
     {
         private readonly string root;
         private readonly string backupRoot;
-        private readonly object gate = new object();
 
         public BackupService(string projectRoot)
         {
@@ -34,8 +34,10 @@ namespace EnglishDictationTool
 
         public BackupInfo Create(bool manual, int autoKeep)
         {
-            lock (gate)
+            lock (ProgressFiles.Gate)
             {
+                if (ProgressFiles.HasPendingSave(root))
+                    throw new IOException("尚有未完成的学习记录，请重启程序恢复后再备份。");
                 string kind = manual ? "manual" : "auto";
                 string parent = Path.Combine(backupRoot, kind);
                 Directory.CreateDirectory(parent);
@@ -44,7 +46,8 @@ namespace EnglishDictationTool
                 int suffix = 2;
                 while (Directory.Exists(snapshot)) snapshot = Path.Combine(parent, baseName + "_" + suffix++);
                 Directory.CreateDirectory(snapshot);
-                BackupInfo info = new BackupInfo { path = snapshot, kind = kind, createdAt = DateTime.Now };
+                BackupInfo info = new BackupInfo { path = snapshot, kind = kind, createdAt = DateTime.Now,
+                    sha256 = new Dictionary<string, string>() };
                 try
                 {
                     foreach (string source in EnumerateProjectFiles(root))
@@ -53,10 +56,11 @@ namespace EnglishDictationTool
                         string destination = Path.Combine(snapshot, relative);
                         Directory.CreateDirectory(Path.GetDirectoryName(destination));
                         File.Copy(source, destination);
+                        info.sha256.Add(relative, ProgressFiles.Hash(destination));
                         info.fileCount++;
                     }
-                    File.WriteAllText(Path.Combine(snapshot, "backup_manifest.json"),
-                        new JavaScriptSerializer().Serialize(info), new UTF8Encoding(false));
+                    ProgressFiles.AtomicWrite(Path.Combine(snapshot, "backup_manifest.json"),
+                        new JavaScriptSerializer().Serialize(info));
                 }
                 catch
                 {
@@ -137,14 +141,31 @@ namespace EnglishDictationTool
 
         public void CompleteRestore(string snapshot, int waitPid)
         {
-            CheckSnapshot(snapshot);
+            snapshot = Path.GetFullPath(snapshot).TrimEnd(Path.DirectorySeparatorChar);
             try
             {
-                using (Process prior = Process.GetProcessById(waitPid)) prior.WaitForExit(120000);
+                using (Process prior = Process.GetProcessById(waitPid))
+                    if (!prior.WaitForExit(120000))
+                        throw new IOException("程序仍在运行，已取消恢复，未替换文件。");
             }
             catch (ArgumentException) { }
             // Ensure the old executable has released its file before replacing it.
             Thread.Sleep(500);
+            using (ProgressFiles.OpenSession(root))
+            {
+                if (ProgressFiles.HasPendingSave(root))
+                    throw new IOException("检测到未完成的学习记录，已取消恢复。");
+                CheckSnapshot(snapshot);
+                RestoreFiles(snapshot);
+            }
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = Path.Combine(root, "main.exe"), UseShellExecute = true, WorkingDirectory = root
+            });
+        }
+
+        private void RestoreFiles(string snapshot)
+        {
             string extraRoot = Path.Combine(backupRoot, "restore-extra", DateTime.Now.ToString("yyyyMMdd_HHmmss"));
             HashSet<string> expected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (string source in Directory.GetFiles(snapshot, "*", SearchOption.AllDirectories))
@@ -167,23 +188,37 @@ namespace EnglishDictationTool
                 if (relative == "backup_manifest.json") continue;
                 string destination = Path.Combine(root, relative);
                 Directory.CreateDirectory(Path.GetDirectoryName(destination));
-                File.Copy(source, destination, true);
+                ProgressFiles.AtomicCopy(source, destination);
             }
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = Path.Combine(root, "main.exe"), UseShellExecute = true, WorkingDirectory = root
-            });
         }
 
-        private void CheckSnapshot(string snapshot)
+        internal void CheckSnapshot(string snapshot)
         {
             string candidate = Path.GetFullPath(snapshot).TrimEnd(Path.DirectorySeparatorChar);
-            string manual = Path.Combine(backupRoot, "manual") + Path.DirectorySeparatorChar;
-            string auto = Path.Combine(backupRoot, "auto") + Path.DirectorySeparatorChar;
-            if ((!candidate.StartsWith(manual, StringComparison.OrdinalIgnoreCase)
-                && !candidate.StartsWith(auto, StringComparison.OrdinalIgnoreCase))
-                || !File.Exists(Path.Combine(candidate, "backup_manifest.json")))
+            string parent = Path.GetDirectoryName(candidate);
+            string manifest = Path.Combine(candidate, "backup_manifest.json");
+            if ((!string.Equals(parent, Path.Combine(backupRoot, "manual"), StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(parent, Path.Combine(backupRoot, "auto"), StringComparison.OrdinalIgnoreCase))
+                || !File.Exists(manifest))
                 throw new InvalidOperationException("不是有效的项目备份。");
+
+            BackupInfo info = new JavaScriptSerializer().Deserialize<BackupInfo>(File.ReadAllText(manifest, Encoding.UTF8));
+            string[] files = Directory.GetFiles(candidate, "*", SearchOption.AllDirectories)
+                .Where(x => !string.Equals(x, manifest, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (info == null || info.fileCount < 1 || info.fileCount != files.Length
+                || (info.sha256 != null && info.sha256.Count != files.Length)
+                || (File.Exists(Path.Combine(root, "main.exe")) && !File.Exists(Path.Combine(candidate, "main.exe"))))
+                throw new InvalidDataException("备份文件不完整，未开始恢复。");
+            // Existing releases recorded only a count. New snapshots also detect
+            // changes that preserve both file size and number of files.
+            if (info.sha256 == null) return;
+            foreach (string file in files)
+            {
+                string relative = file.Substring(candidate.Length + 1);
+                string expected;
+                if (!info.sha256.TryGetValue(relative, out expected) || expected != ProgressFiles.Hash(file))
+                    throw new InvalidDataException("备份内容校验失败，未开始恢复：" + relative);
+            }
         }
 
         private IEnumerable<string> EnumerateProjectFiles(string directory)

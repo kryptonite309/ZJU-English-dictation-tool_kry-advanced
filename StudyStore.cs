@@ -196,6 +196,7 @@ namespace EnglishDictationTool
     {
         public string stateBefore { get; set; }
         public string notebooksBefore { get; set; }
+        public string learningAfter { get; set; }
         public WordEntry word { get; set; }
         public string mode { get; set; }
         public string listId { get; set; }
@@ -627,7 +628,7 @@ namespace EnglishDictationTool
                 string.Join(",", order ?? Enumerable.Empty<string>()), questionOrder ?? string.Empty });
         }
 
-        private static bool SamePendingTask(StudyTask left, StudyTask right)
+        internal static bool SamePendingTask(StudyTask left, StudyTask right)
         {
             if (left == null || right == null) return left == null && right == null;
             return left.mode == right.mode && left.word != null && right.word != null
@@ -641,7 +642,26 @@ namespace EnglishDictationTool
         public StudyList ActiveFor(string kind) { return state.lists.FirstOrDefault(x => x.kind == kind
             && x.status == "active"); }
         public bool HasAnyActive { get { return state.lists.Any(x => x.status == "active"); } }
-        public int UndoCount { get { return state.undo.Count; } }
+        public int UndoCount
+        {
+            get
+            {
+                StudyUndo top = state.undo.LastOrDefault();
+                if (top == null || top.mode == "legacy" || string.IsNullOrEmpty(top.listId)
+                    || (Active != null && Active.id != top.listId)) return 0;
+                return state.undo.AsEnumerable().Reverse().TakeWhile(x => x.listId == top.listId
+                    && x.mode != "legacy").Count();
+            }
+        }
+
+        public void SaveTogether(Action change) { ProgressFiles.Run(root, change); }
+
+        private T Change<T>(Func<T> change)
+        {
+            T result = default(T);
+            SaveTogether(delegate { result = change(); });
+            return result;
+        }
         public static DateTime StudyDay(DateTime when)
         {
             return when.TimeOfDay < new TimeSpan(4, 1, 0) ? when.Date.AddDays(-1) : when.Date;
@@ -832,13 +852,6 @@ namespace EnglishDictationTool
             Save();
         }
 
-        public void CaptureExternalUndo(WordEntry word)
-        {
-            if (word == null) return;
-            RecordUndo(word, "legacy");
-            Save();
-        }
-
         public static string NormalizeAnswer(string value)
         {
             return System.Text.RegularExpressions.Regex.Replace(
@@ -1015,6 +1028,11 @@ namespace EnglishDictationTool
 
         public StudyList StartProblemReview(DateTime now)
         {
+            return Change(delegate { return StartProblemReviewCore(now); });
+        }
+
+        private StudyList StartProblemReviewCore(DateTime now)
+        {
             SettleCrossDay(now);
             RequireNoActive("problem_review");
             string date = StudyDayKey(now);
@@ -1069,6 +1087,8 @@ namespace EnglishDictationTool
                 questionOrderSeed = StableHash(id), pausedPreviewReviewIndex = -1,
                 pausedQuizReviewIndex = -1
             };
+            // Undo cannot reach into an earlier list while this one is selected.
+            state.undo.Clear();
             state.lists.Add(list);
             return list;
         }
@@ -1353,11 +1373,16 @@ namespace EnglishDictationTool
 
         public AnswerOutcome Submit(string input, DateTime now)
         {
+            return Change(delegate { return SubmitCore(input, now); });
+        }
+
+        private AnswerOutcome SubmitCore(string input, DateTime now)
+        {
             SettleCrossDay(now);
             StudyList list = Active;
             StudyTask task = CurrentTask();
             if (task == null) throw new InvalidOperationException("当前没有题目。");
-            RecordUndo(task.word, task.mode);
+            StudyUndo undo = RecordUndo(task.word, task.mode);
             bool correct = IsCorrect(task.word, input, task.mode, task.exampleAnswers);
             string expectedAnswer = ExpectedAnswer(task);
             bool eligible = !task.replay && task.attempt == 0;
@@ -1411,6 +1436,7 @@ namespace EnglishDictationTool
                     && item.spellingComplete;
                 notebooks.RecordProblemReviewActivity(task.word, correct, completed, now);
             }
+            if (undo != null) undo.learningAfter = notebooks.LearningStamp(task.word);
             list.taskCursor++;
             CurrentTask();
             Save();
@@ -1419,6 +1445,11 @@ namespace EnglishDictationTool
 
         public WordEntry MasterCurrent(DateTime now)
         {
+            return Change(delegate { return MasterCurrentCore(now); });
+        }
+
+        private WordEntry MasterCurrentCore(DateTime now)
+        {
             SettleCrossDay(now);
             StudyList list = Active;
             if (list == null) return null;
@@ -1426,8 +1457,9 @@ namespace EnglishDictationTool
             WordEntry word = list.phase == "preview" ? (CurrentPreview() == null ? null : CurrentPreview().word)
                 : (question == null ? null : question.word);
             if (word == null) return null;
-            RecordUndo(word, "master:" + (question == null ? "preview" : question.mode));
+            StudyUndo undo = RecordUndo(word, "master:" + (question == null ? "preview" : question.mode));
             notebooks.Master(word);
+            if (undo != null) undo.learningAfter = notebooks.LearningStamp(word);
             foreach (StudyList other in state.lists)
                 foreach (StudyItem item in other.items.Where(x => x.word.Equals(word))) item.mastered = true;
             if (list.phase == "preview")
@@ -1631,25 +1663,34 @@ namespace EnglishDictationTool
                 notebookCounted = task.notebookCounted };
         }
 
-        private void RecordUndo(WordEntry word, string mode)
+        private StudyUndo RecordUndo(WordEntry word, string mode)
         {
-            if (state.settings.undoLimit <= 0) return;
+            if (state.settings.undoLimit <= 0) return null;
             List<StudyUndo> prior = state.undo;
+            string snapshot;
             state.undo = new List<StudyUndo>();
-            string snapshot = Serialize(state);
-            state.undo = prior;
+            try { snapshot = Serialize(state); }
+            finally { state.undo = prior; }
             state.undo.Add(new StudyUndo
             {
                 stateBefore = snapshot, notebooksBefore = notebooks.Snapshot(),
                 word = word, mode = mode, listId = state.activeListId
             });
             if (state.undo.Count > state.settings.undoLimit) state.undo.RemoveAt(0);
+            return state.undo.Last();
         }
 
         public WordEntry Undo()
         {
-            if (state.undo.Count == 0) return null;
+            return Change(delegate { return UndoCore(); });
+        }
+
+        private WordEntry UndoCore()
+        {
+            if (UndoCount == 0) return null;
             StudyUndo frame = state.undo[state.undo.Count - 1];
+            if (frame.learningAfter != null && notebooks.LearningStamp(frame.word) != frame.learningAfter)
+                return null;
             StudyList settled = state.lists.FirstOrDefault(x => x.id == frame.listId && x.status == "settled");
             if (settled != null)
             {
@@ -1675,92 +1716,81 @@ namespace EnglishDictationTool
                     }
                 }
                 state.undo.RemoveAt(state.undo.Count - 1);
-                notebooks.RestoreSnapshot(frame.notebooksBefore);
+                notebooks.RestoreOneFromSnapshot(frame.word, frame.notebooksBefore);
                 Save();
                 return frame.word;
             }
-            StudyList after = Active;
-            StudyTask current = after == null ? null : CurrentTask();
-            StudyItem preview = after == null ? null : CurrentPreview();
+            StudyList after = state.lists.FirstOrDefault(x => x.id == frame.listId);
+            if (after == null || (after.status != "active" && after.status != "completed")) return null;
             StudyState before = Deserialize<StudyState>(frame.stateBefore);
-            before.undo = state.undo.Take(state.undo.Count - 1).ToList();
-            before.settings = state.settings;
             StudyList target = before.lists.FirstOrDefault(x => x.id == frame.listId);
-            if (target != null && after != null && after.id == target.id)
+            if (target == null) return null;
+            StudyTask current = after.phase == "quiz" ? after.tasks.Skip(after.taskCursor).FirstOrDefault() : null;
+            StudyItem preview = after.phase == "preview" ? CurrentPreview() : null;
+
+            notebooks.RestoreOneFromSnapshot(frame.word, frame.notebooksBefore);
+            if (frame.mode.StartsWith("master:", StringComparison.Ordinal))
             {
-                if (after.phase == "quiz" &&
-                    (target.phase == "quiz" || target.phase == "preview"))
+                // Mastering affects matching items in all lists. Restore only those flags.
+                foreach (StudyList other in state.lists.Where(x => x.id != target.id))
                 {
-                    target.tasks = Deserialize<List<StudyTask>>(Serialize(after.tasks));
-                    target.retries = Deserialize<List<StudyTask>>(Serialize(after.retries));
-                    target.taskCursor = after.taskCursor;
-                    bool wasMaster = frame.mode.StartsWith("master:");
-                    string taskMode = wasMaster ? frame.mode.Substring("master:".Length) : frame.mode;
-                    target.retries.RemoveAll(x => x.word.Equals(frame.word)
-                        && (wasMaster || x.mode == taskMode));
-                    int insert = current == null ? target.taskCursor : target.taskCursor + 1;
-                    insert = Math.Min(insert, target.tasks.Count);
-                    if (wasMaster)
-                    {
-                        StudyItem original = target.items.FirstOrDefault(x => x.word.Equals(frame.word));
-                        if (original != null && !original.exampleComplete &&
-                            (target.kind == "new" ? state.settings.newExample :
-                            target.kind == "list_review" ? state.settings.listExample : state.settings.problemExample))
-                            target.tasks.Insert(insert++, CreateTask(frame.word, "example"));
-                        if (original != null && !original.spellingComplete &&
-                            (target.kind == "new" ? state.settings.newSpelling :
-                            target.kind == "list_review" ? state.settings.listSpelling : state.settings.problemSpelling))
-                            target.tasks.Insert(insert++, CreateTask(frame.word, "spelling"));
-                        if (original == null || (original.exampleComplete && original.spellingComplete))
-                            target.tasks.Insert(insert, CreateTask(frame.word,
-                                taskMode == "example" ? "example" : "spelling"));
-                    }
-                    else
-                    {
-                        StudyTask undoneTask = null;
-                        for (int i = target.taskCursor - 1; i >= 0; i--)
-                        {
-                            StudyTask prior = target.tasks[i];
-                            if (!prior.word.Equals(frame.word) || prior.mode != taskMode) continue;
-                            undoneTask = prior;
-                            prior.answeredAt = DateTime.MinValue;
-                            prior.attempt = 0;
-                            prior.correct = false;
-                            prior.notebookCounted = false;
-                            break;
-                        }
-                        StudyTask restored = CreateTask(frame.word, taskMode, false);
-                        if (taskMode == "example" && undoneTask != null)
-                        {
-                            restored.examplePrompt = undoneTask.examplePrompt;
-                            restored.exampleAnswer = undoneTask.exampleAnswer;
-                            restored.exampleAnswers = undoneTask.exampleAnswers == null ? null
-                                : new List<string>(undoneTask.exampleAnswers);
-                        }
-                        target.tasks.Insert(insert, restored);
-                    }
-                    target.status = "active";
-                    target.phase = "quiz";
-                    before.activeListId = target.id;
-                }
-                else if (after.phase == "preview" && target.phase == "preview")
-                {
-                    StudyItem moved = target.items.FirstOrDefault(x => x.word.Equals(frame.word));
-                    if (moved != null)
-                    {
-                        target.items.Remove(moved);
-                        int currentIndex = preview == null ? target.items.Count :
-                            target.items.FindIndex(x => x.word.Equals(preview.word));
-                        target.items.Insert(Math.Min(Math.Max(currentIndex + 1, 0), target.items.Count), moved);
-                        target.previewCursor = Math.Max(currentIndex, 0);
-                        target.previewStage = after.previewStage;
-                    }
-                    target.status = "active";
-                    before.activeListId = target.id;
+                    StudyList old = before.lists.FirstOrDefault(x => x.id == other.id);
+                    StudyItem item = old == null ? null : old.items.FirstOrDefault(x => x.word.Equals(frame.word));
+                    if (item != null)
+                        foreach (StudyItem match in other.items.Where(x => x.word.Equals(frame.word)))
+                            match.mastered = item.mastered;
                 }
             }
-            state = before;
-            notebooks.RestoreSnapshot(frame.notebooksBefore);
+            if (after.phase == "quiz" && target.phase == "preview")
+            {
+                target.previewCursor = target.items.Count;
+                PrepareTasks(target);
+            }
+            if (current != null && target.phase == "quiz")
+            {
+                // Start from the unmodified queue, including the precise example and
+                // replay counters. Bring the live question ahead of the restored one.
+                // An immediate retry of the same question must only occur once.
+                int first = target.taskCursor;
+                int live = target.tasks.FindIndex(first, task => SamePendingTask(task, current));
+                if (live > first)
+                {
+                    StudyTask keep = target.tasks[live];
+                    target.tasks.RemoveAt(live);
+                    target.tasks.Insert(first, keep);
+                }
+                else if (live < 0)
+                {
+                    int retry = target.retries.FindIndex(task => SamePendingTask(task, current));
+                    if (retry >= 0)
+                    {
+                        target.tasks.Insert(first, target.retries[retry]);
+                        target.retries.RemoveAt(retry);
+                    }
+                }
+            }
+            else if (preview != null && target.phase == "preview")
+            {
+                StudyItem moved = target.items.FirstOrDefault(x => x.word.Equals(frame.word));
+                if (moved != null)
+                {
+                    target.items.Remove(moved);
+                    int index = target.items.FindIndex(x => x.word.Equals(preview.word));
+                    target.items.Insert(Math.Min(Math.Max(index + 1, 0), target.items.Count), moved);
+                    target.previewCursor = Math.Max(index, 0);
+                    target.previewStage = after.previewStage;
+                }
+            }
+            target.activeMilliseconds = after.activeMilliseconds;
+            target.lastActiveStudyDate = after.lastActiveStudyDate;
+            target.feedback = null;
+            target.paused = false;
+            target.pausedInput = string.Empty;
+            target.pausedRevealStage = 0;
+            target.pausedPreviewReviewIndex = target.pausedQuizReviewIndex = -1;
+            state.lists[state.lists.IndexOf(after)] = target;
+            state.activeListId = target.id;
+            state.undo.RemoveAt(state.undo.Count - 1);
             Save();
             return frame.word;
         }
@@ -1903,23 +1933,23 @@ namespace EnglishDictationTool
 
         public void Save()
         {
-            WriteAtomically(statePath, Serialize(state));
-            string folder = Path.Combine(root, "study_lists");
-            Directory.CreateDirectory(folder);
-            foreach (StudyList list in state.lists.Where(x => x.kind == "new"))
-                WriteAtomically(Path.Combine(folder, list.id + ".json"), Serialize(list));
-            if (Changed != null) Changed(this, EventArgs.Empty);
+            ProgressFiles.Save(root, this, delegate
+            {
+                ProgressFiles.Stage(statePath, Serialize(state));
+                string folder = Path.Combine(root, "study_lists");
+                Directory.CreateDirectory(folder);
+                foreach (StudyList list in state.lists.Where(x => x.kind == "new"))
+                {
+                    string path = Path.Combine(folder, list.id + ".json");
+                    string content = Serialize(list);
+                    if (!File.Exists(path) || File.ReadAllText(path, Encoding.UTF8) != content)
+                        ProgressFiles.Stage(path, content);
+                }
+            }, delegate { if (Changed != null) Changed(this, EventArgs.Empty); });
         }
 
         private static string Serialize(object value) { return new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(value); }
         private static T Deserialize<T>(string json) { return new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Deserialize<T>(json); }
-        private static void WriteAtomically(string path, string content)
-        {
-            string temporary = path + ".tmp";
-            File.WriteAllText(temporary, content, new UTF8Encoding(false));
-            if (File.Exists(path)) File.Replace(temporary, path, null);
-            else File.Move(temporary, path);
-        }
         private void Shuffle<T>(IList<T> list)
         {
             for (int i = list.Count - 1; i > 0; i--)

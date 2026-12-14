@@ -48,7 +48,7 @@ namespace EnglishDictationTool
         {
             Validate(settings);
             string json = new JavaScriptSerializer().Serialize(settings);
-            File.WriteAllText(path, json, new UTF8Encoding(false));
+            ProgressFiles.AtomicWrite(path, json);
             Settings = settings;
         }
 

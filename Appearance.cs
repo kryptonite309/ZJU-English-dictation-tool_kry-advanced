@@ -114,10 +114,7 @@ namespace EnglishDictationTool
         {
             Normalize(settings);
             string json = new JavaScriptSerializer().Serialize(settings);
-            string temporary = path + ".tmp";
-            File.WriteAllText(temporary, json, new UTF8Encoding(false));
-            if (File.Exists(path)) File.Replace(temporary, path, null);
-            else File.Move(temporary, path);
+            ProgressFiles.AtomicWrite(path, json);
             Settings = settings;
         }
 

@@ -159,7 +159,7 @@ namespace EnglishDictationTool
             if ((size & 1) != 0) writer.Write((byte)0);
         }
 
-        private static void WriteTestAvi(string path, int width, int height,
+        internal static void WriteTestAvi(string path, int width, int height,
             int frameCount, int framesPerSecond)
         {
             int stride = (width * 3 + 3) & ~3;

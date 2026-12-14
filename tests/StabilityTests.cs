@@ -1,0 +1,528 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+
+namespace EnglishDictationTool
+{
+    // Only included by build.ps1 -StabilityTests. Never open an installed project.
+    internal static class StabilityTests
+    {
+        private static readonly string root = AppDomain.CurrentDomain.BaseDirectory;
+        private static readonly BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+        private static int checks;
+        private static void Check(bool ok, string name)
+        {
+            if (!ok) throw new Exception("FAIL " + name);
+            Console.WriteLine("PASS " + name);
+            checks++;
+        }
+        private static T Field<T>(object target, string name)
+        {
+            return (T)target.GetType().GetField(name, flags).GetValue(target);
+        }
+        private static void Call(object target, string name)
+        {
+            target.GetType().GetMethod(name, flags).Invoke(target, null);
+        }
+
+        [STAThread]
+        public static int Main(string[] args)
+        {
+            try
+            {
+                if (!File.Exists(Path.Combine(root, "isolated-build.txt")) ||
+                    !File.Exists(Path.Combine(root, "stability-test-only.flag")))
+                    throw new Exception("Requires a fresh isolated test folder.");
+                Directory.SetCurrentDirectory(root);
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                if (args.Contains("video")) Video();
+                else
+                {
+                    Directory.CreateDirectory("data/book-test");
+                    File.WriteAllText("data/book-test/u1.csv",
+                        "english,chinese,examples,part_of_speech\r\n" +
+                        "formulate,制定,They are [[formulating]] a plan.,v.\r\n" +
+                        "apple,苹果,This is an [[apple]].,n.\r\n" +
+                        "pear,梨,A [[pear]].,n.\r\n" +
+                        "book,书,Read a [[book]].,n.\r\n", new UTF8Encoding(false));
+                    var p = new PronunciationStore(root);
+                    p.Settings.enabled = false; p.Save(p.Settings);
+                    if (args.Contains("bench")) Bench();
+                    else if (args.Contains("soak")) Soak();
+                    else Functional();
+                }
+                Console.WriteLine("PASS {0} checks", checks);
+                return 0;
+            }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+        }
+        private static void Pump(int ms)
+        {
+            var watch = Stopwatch.StartNew();
+            while (watch.ElapsedMilliseconds < ms) { Application.DoEvents(); Thread.Sleep(4); }
+        }
+        private static void Memory(string label)
+        {
+            using (var proc = Process.GetCurrentProcess())
+                Console.WriteLine("{0} privateMB={1} workingMB={2} peakWorkingMB={3} managedMB={4} handles={5} gen2={6} cpuMs={7}",
+                    label, proc.PrivateMemorySize64 >> 20, proc.WorkingSet64 >> 20,
+                    proc.PeakWorkingSet64 >> 20, GC.GetTotalMemory(false) >> 20, proc.HandleCount,
+                    GC.CollectionCount(2), (long)proc.TotalProcessorTime.TotalMilliseconds);
+        }
+        private static void Video()
+        {
+            string path = Path.Combine(root, "silent.avi");
+            V134Tests.WriteTestAvi(path, 1280, 720, 24, 12);
+            using (var form = new Form { ClientSize = new Size(1280, 720),
+                ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+                Location = new Point(-30000, -30000) })
+            using (var panel = new Panel { Dock = DockStyle.Fill })
+            {
+                form.Controls.Add(panel); form.Show(); Application.DoEvents();
+                VideoBackground.TestForeground = delegate { return form; };
+                var style = new BackgroundAppearance { fit = "cover", shade = 0 };
+                using (var video = new VideoBackground(panel, path, style, 10))
+                {
+                    Pump(1100);
+                    int first = Sample(video);
+                    Memory("video-warm");
+                    for (int i=0; i<4; i++) { Pump(2200); Memory("video-" + i); }
+                    Console.WriteLine("frames={0} loops={1}", video.Frames, video.Loops);
+                    Check(video.Frames > 20 && video.Loops >= 1, "720p video loops");
+                    bool changed = false;
+                    for (int i=0; i<6; i++) { Pump(110); changed |= first != Sample(video); }
+                    Check(changed, "fresh pixels after render reuse");
+                    VideoBackground.TestForeground = delegate { return null; };
+                    Pump(160);
+                    int frozen = video.Frames; Pump(350);
+                    Check(!video.Playing && video.Frames == frozen, "inactive video paused");
+                    VideoBackground.TestForeground = delegate { return form; };
+                    panel.Dock = DockStyle.None;
+                    panel.Size = new Size(640,360); Pump(400);
+                    Check(video.Frames > frozen && video.Error == null, "resize and reactivate");
+                    using (var overlay = new VideoBackground(panel, path, style, 100))
+                    {
+                        Pump(520);
+                        Check(overlay.Playing && !video.Playing, "overlay alone is playing");
+                    }
+                    Pump(350);
+                    Check(video.Playing, "owner resumes after overlay");
+                }
+                VideoBackground.TestForeground = null;
+                form.Close();
+            }
+            Pump(200); GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+            Memory("video-closed");
+        }
+        private static int Sample(VideoBackground video)
+        {
+            using (var image = new Bitmap(100, 60))
+            using (var g = Graphics.FromImage(image))
+            {
+                video.Draw(g, new Rectangle(0,0,100,60));
+                return image.GetPixel(30, 25).ToArgb();
+            }
+        }
+        private static void Begin(MainForm form, bool retry)
+        {
+            GameEngine engine = Field<GameEngine>(form, "engine");
+            engine.StartGame("book-test", new List<string> { "u1" }, "all", "sequential",
+                true, false, true, new[] { "example", "spelling" }, false, retry);
+            Field<PracticeStore>(form, "practice").Begin(engine);
+            Call(form, "AskNextQuestion");
+        }
+        private static void Answer(MainForm form, string answer)
+        {
+            var input = Field<TextBox>(form, "inputLine");
+            input.Text = answer;
+            form.GetType().GetMethod("InputLineOnKeyDown", flags)
+                .Invoke(form, new object[] { input, new KeyEventArgs(Keys.Enter) });
+        }
+        private static void Bench()
+        {
+            var watch = Stopwatch.StartNew();
+            using (var form = new MainForm())
+            {
+                Console.WriteLine("initMs=" + watch.ElapsedMilliseconds);
+                Memory("loaded");
+                Begin(form, true);
+                var times = new List<long>();
+                foreach (string answer in new[] { "formulating","formulate","apple","apple","pear","pear" })
+                {
+                    watch.Restart();
+                    Answer(form, answer);
+                    times.Add(watch.ElapsedMilliseconds);
+                    Memory("submit-" + times.Count);
+                }
+                Check(Field<GameEngine>(form,"engine").CurrentIndex == 6, "six correct submissions");
+                Console.WriteLine("submitMs={0} medianMs={1}", string.Join(",", times),
+                    times.OrderBy(x=>x).Skip(2).Take(2).Average());
+                GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+                Memory("after-collection");
+            }
+        }
+        private static void Functional()
+        {
+            Recovery();
+            FreePractice();
+            UndoLimits();
+            Daily();
+            LargeNotebook();
+            Backups();
+        }
+
+        private static void Backups()
+        {
+            string dir = Path.Combine(root, "backup-validation");
+            Directory.CreateDirectory(Path.Combine(dir,"data/book1"));
+            File.WriteAllText(Path.Combine(dir,"main.exe"),"original");
+            File.WriteAllText(Path.Combine(dir,"data/book1/u1.csv"),"english,chinese\none,一");
+            File.WriteAllText(Path.Combine(dir,"practice_state.json"),"original");
+            var backups = new BackupService(dir);
+            var snapshot = backups.Create(true, 3);
+            backups.CheckSnapshot(snapshot.path);
+            Check(snapshot.sha256.Count == 3, "each backup file fingerprinted");
+            string progress = Path.Combine(snapshot.path, "practice_state.json");
+            File.WriteAllText(progress, "modified");
+            bool rejected = false;
+            try { backups.CheckSnapshot(snapshot.path); } catch (InvalidDataException) { rejected = true; }
+            Check(rejected && File.ReadAllText(Path.Combine(dir,"practice_state.json")) == "original",
+                "same-size corruption caught before restore");
+            File.WriteAllText(progress, "original");
+            snapshot.sha256 = null;
+            File.WriteAllText(Path.Combine(snapshot.path, "backup_manifest.json"),
+                new JavaScriptSerializer().Serialize(snapshot));
+            backups.CheckSnapshot(snapshot.path);
+            File.Delete(progress);
+            rejected = false;
+            try { backups.CheckSnapshot(snapshot.path); } catch (InvalidDataException) { rejected = true; }
+            Check(rejected, "legacy backup count checked before restore");
+        }
+
+        private static WeakReference Cycle(StudyStore study, NotebookStore notebook, AppearanceStore appearance)
+        {
+            using (var form = new StudySessionForm(study, notebook, delegate { return false; }, appearance))
+            {
+                form.StartPosition = FormStartPosition.Manual;
+                form.Location = new Point(-30000,-30000);
+                form.ShowInTaskbar = false;
+                form.Show(); Pump(75);
+                form.Close();
+                return new WeakReference(form);
+            }
+        }
+
+        private static void Soak()
+        {
+            string path = Path.Combine(root, "silent.avi");
+            V134Tests.WriteTestAvi(path, 640, 360, 18, 9);
+            var appearance = new AppearanceStore(root);
+            var settings = appearance.CopySettings();
+            string videoPath = appearance.ImportVideo(path);
+            settings.backgrounds["main"].image = videoPath;
+            settings.backgrounds["new"].image = videoPath;
+            appearance.Save(settings);
+            var notebooks = new NotebookStore(root);
+            var loader = new DataLoader(Path.Combine(root, "data"));
+            var study = new StudyStore(root,loader,notebooks);
+            study.Settings.timerEnabled = false;
+            study.ExtractNew(new Dictionary<string,int>{{"book-test",2}}, DateTime.Now);
+            var retired = new List<WeakReference>();
+            using (var form = new MainForm())
+            {
+                form.StartPosition = FormStartPosition.Manual;
+                form.Location = new Point(-30000,-30000); form.ShowInTaskbar = false;
+                form.Show(); Pump(800);
+                var host = Field<HomeDashboardHost>(form,"homeDashboard");
+                var view = (HomeDashboardView)host.Child;
+                host.SetPlaybackActive(true);
+                Pump(600);
+                var player = Field<object>(view,"player");
+                Check(player != null && host.DebugState.Contains("opened=True"), "home decoder opened");
+                Check(Field<bool>(view,"secondaryVisible"), "resume and end actions visible at startup");
+                for (int i=0; i<5; i++)
+                {
+                    for (int j=0; j<6; j++)
+                    {
+                        host.SetAppearance(appearance);
+                        form.ClientSize = j%2==0 ? new Size(1280,820) : new Size(1730,930);
+                        var ev = new System.Windows.Input.MouseWheelEventArgs(
+                            System.Windows.Input.Mouse.PrimaryDevice, Environment.TickCount, -120);
+                        ev.RoutedEvent = System.Windows.Input.Mouse.MouseWheelEvent;
+                        view.RaiseEvent(ev);
+                        Pump(50);
+                        retired.Add(Cycle(study,notebooks,appearance));
+                    }
+                    Pump(750);
+                    GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+                    Memory("windows-" + retired.Count);
+                    Console.WriteLine("retained=" + retired.Count(x => x.IsAlive));
+                }
+                Check(retired.Count(x => x.IsAlive) <= 1, "closed learning windows collectible");
+                Check(object.ReferenceEquals(player,Field<object>(view,"player")), "unchanged home media reuses decoder");
+                Check(Field<int>(view,"selectedIndex") == 2 && Field<double>(view,"wheelOffset") == 0,
+                    "30 wheel events settle on expected mode");
+                Check(Field<StudyModeWheel>(form,"studyModeWheel").SelectedIndex == 2,
+                    "visual selection matches invoked action");
+                form.Close();
+            }
+            Pump(500);
+            var instances = (System.Collections.IList)typeof(VideoBackground)
+                .GetField("instances",BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
+            Check(instances.Count == 0, "all video owners released");
+        }
+
+        private static void Recovery()
+        {
+            string dir = Path.Combine(root, "recovery");
+            string daily = Path.Combine(dir, "study_state.json");
+            string notebook = Path.Combine(dir, "notebook_state.json");
+            Directory.CreateDirectory(dir);
+            using (var session = ProgressFiles.OpenSession(dir))
+            {
+                bool blocked = false;
+                try { using (ProgressFiles.OpenSession(dir)) { } }
+                catch (IOException) { blocked = true; }
+                Check(blocked, "second writer blocked for same directory");
+                using (ProgressFiles.OpenSession(root)) { }
+            }
+            using (ProgressFiles.OpenSession(dir)) { }
+            ProgressFiles.AtomicWrite(daily, "old-a");
+            ProgressFiles.AtomicWrite(notebook, "old-b");
+            try
+            {
+                ProgressFiles.Save(dir, new object(), delegate
+                {
+                    ProgressFiles.Stage(daily, "aborted-a");
+                    throw new InvalidDataException();
+                }, null);
+            }
+            catch (InvalidDataException) { }
+            ProgressFiles.Recover(dir);
+            Check(File.ReadAllText(daily) == "old-a" && File.ReadAllText(notebook) == "old-b",
+                "interruption before commit preserves both original files");
+
+            // Force Replace to fail on the second file after the first was published.
+            using (File.Open(notebook, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                try
+                {
+                    ProgressFiles.Save(dir, new object(), delegate
+                    {
+                        ProgressFiles.Stage(daily, "new-a");
+                        ProgressFiles.Stage(notebook, "new-b");
+                    }, null);
+                }
+                catch (IOException) { }
+            }
+            string pending = Path.Combine(dir, "data/_progress-save");
+            Check(File.ReadAllText(daily) == "new-a" && File.ReadAllText(notebook) == "old-b"
+                && File.Exists(Path.Combine(pending, "commit.json")), "reproduced partial publish");
+            string part = Path.Combine(pending, "1.next");
+            File.WriteAllText(part, "damaged");
+            bool detected = false;
+            try { ProgressFiles.Recover(dir); } catch (InvalidDataException) { detected = true; }
+            Check(detected && File.ReadAllText(notebook) == "old-b", "corrupt staged record blocked");
+            File.WriteAllText(part, "new-b", new UTF8Encoding(false));
+            ProgressFiles.Recover(dir);
+            ProgressFiles.Recover(dir);
+            Check(File.ReadAllText(daily) == "new-a" && File.ReadAllText(notebook) == "new-b"
+                && !File.Exists(Path.Combine(pending, "commit.json")), "idempotent recovery of pending file");
+        }
+
+        private static void FreePractice()
+        {
+            using (var form = new MainForm())
+            {
+                var practice = Field<PracticeStore>(form,"practice");
+                var study = Field<StudyStore>(form,"study");
+                var notebooks = Field<NotebookStore>(form,"notebooks");
+                var engine = Field<GameEngine>(form,"engine");
+                var input = Field<TextBox>(form,"inputLine");
+                study.Settings.newSpelling = true;
+                study.Settings.newDictation = study.Settings.newExample = false;
+                StudyList list = study.ExtractNew(new Dictionary<string,int>{{"book-test",2}}, DateTime.Now);
+                for (int i=0; i<6; i++) study.AdvancePreview();
+                study.Submit("formulate", DateTime.Now);
+                string daily = File.ReadAllText("study_state.json");
+                Begin(form, true);
+                Call(form,"UndoStudy");
+                Check(study.Active.id == list.id && list.history.Count == 1,
+                    "empty practice undo cannot touch active daily list");
+                WordEntry first = engine.GetNextQuestion();
+                Answer(form,"formulating");
+                input.Text = "draft"; notebooks.ToggleFavorite(first);
+                Call(form,"UndoStudy");
+                var snapshot = engine.ExportState();
+                Check(engine.CurrentIndex == 0 && engine.CurrentDeck.Count == 8
+                    && snapshot.modes[0] == "word" && snapshot.modes[1] == "example"
+                    && snapshot.examples[0] == null && snapshot.examples[1].answer == "formulating"
+                    && input.Text == "draft" && practice.Attempts.Count == 0,
+                    "free undo keeps draft, exact cloze pair and deck size");
+                Check(notebooks.IsFavorite(first) && File.ReadAllText("study_state.json") == daily,
+                    "free undo preserves favorites and daily progress");
+                Answer(form,"formulate");
+                Check(engine.GetExampleQuestion().answer == "formulating", "redo is the very next question");
+                Answer(form,"bad");
+                var disk = new PracticeStore(root);
+                Check(disk.Current.feedback != null && !disk.Current.feedback.correct
+                    && disk.Current.engine.currentIndex == 1 && disk.Attempts.Count == 2
+                    && new NotebookStore(root).GetNotebook(first) == Notebooks.Wrong,
+                    "attempt, retry, feedback and notebook agree on disk");
+                Call(form, "UndoStudy");
+                Check(engine.CurrentIndex == 1 && engine.GetExampleQuestion().answer == "formulating"
+                    && practice.Attempts.Count == 1 && notebooks.GetNotebook(first) == Notebooks.None
+                    && notebooks.IsFavorite(first) && practice.Current.feedback == null,
+                    "undo a mistake without adding duplicate retry");
+                Answer(form,"formulating");
+                var reloaded = new PracticeStore(root);
+                var words = new NotebookStore(root);
+                var restored = new GameEngine(new DataLoader(Path.Combine(root,"data")),words);
+                reloaded.Resume(restored);
+                Check(reloaded.Undo(restored,words,5) != null && restored.CurrentIndex == 1
+                    && restored.GetNextQuestion().english == "apple" && restored.ExportState().examples[2].answer == "formulating",
+                    "undo survives restart and preserves next example");
+            }
+        }
+
+        private static void UndoLimits()
+        {
+            using (var form = new MainForm())
+            {
+                var practice = Field<PracticeStore>(form, "practice");
+                var study = Field<StudyStore>(form, "study");
+                var engine = Field<GameEngine>(form,"engine");
+                var notebooks = Field<NotebookStore>(form,"notebooks");
+                study.Settings.undoLimit = 5;
+                Begin(form, true);
+                var first = engine.GetNextQuestion();
+                Call(form, "MasterCurrentWord");
+                Check(notebooks.GetNotebook(first) == Notebooks.Mastered && engine.CurrentIndex == 2,
+                    "master skips all modes for the word");
+                Call(form, "UndoStudy");
+                var queued = engine.ExportState();
+                Check(queued.currentIndex == 0 && queued.deck[0].english == "apple"
+                    && queued.deck[1].english == "formulate" && queued.examples[1].answer == "formulating"
+                    && queued.deck[2].english == "formulate" && queued.modes[2] == "word",
+                    "undo mastery requeues all skipped modes");
+                Begin(form, true);
+                int initial = practice.Attempts.Count;
+                Answer(form, "bad"); Call(form, "ContinueFreeFeedback"); Answer(form, "formulating");
+                Call(form, "UndoStudy"); Call(form, "UndoStudy");
+                Check(practice.Attempts.Count == initial && engine.CurrentIndex == 0
+                    && engine.CurrentDeck.Count == 8 && notebooks.GetNotebook(first) == Notebooks.None,
+                    "consecutive undo removes correct retry and original error");
+                Begin(form, true);
+                foreach (string answer in new[] { "formulating","formulate","apple","apple","pear","pear" })
+                    Answer(form, answer);
+                for (int i=0; i<6; i++) Call(form,"UndoStudy");
+                Check(practice.Attempts.Count == initial + 1 && engine.CurrentIndex == 1
+                    && engine.CurrentDeck.Count == 8 && engine.GetNextQuestion().english == "book",
+                    "five-step limit, active task and deck length preserved");
+                study.Settings.undoLimit = 0;
+                Begin(form,true);
+                Answer(form, "formulating"); Call(form,"UndoStudy");
+                Check(engine.CurrentIndex == 1 && practice.Attempts.Count == initial + 2, "zero disables undo");
+                study.Settings.undoLimit = 5;
+                Begin(form, false);
+                foreach (string answer in new[] { "formulating","formulate","apple","apple","pear","pear","book" })
+                    Answer(form, answer);
+                Answer(form,"bad");
+                Check(practice.Current.active && practice.Current.feedback != null && engine.CurrentIndex == 7,
+                    "wrong last answer shows feedback before retry even when regular retries are off");
+                Call(form, "ContinueFreeFeedback"); Answer(form,"book");
+                string id = practice.Current.id;
+                Check(!practice.Current.active && practice.Completed.Count(x=>x.id==id)==1,
+                    "last retry completes exactly once");
+                Call(form, "UndoStudy");
+                Check(practice.Current.active && engine.CurrentIndex == 7
+                    && practice.Completed.All(x=>x.id!=id) && practice.Attempts.Last().correct == false,
+                    "undo just before summary reopens last task");
+                Answer(form,"book");
+                var disk = new PracticeStore(root);
+                Check(!disk.Current.active && disk.Completed.Count(x=>x.id==id)==1
+                    && disk.Attempts.Last().retry && disk.Attempts.Count==practice.Attempts.Count,
+                    "re-completion preserves retry and archived sessions");
+            }
+        }
+
+        private static void Daily()
+        {
+            string dir = Path.Combine(root, "daily");
+            Directory.CreateDirectory(Path.Combine(dir,"data/book-test"));
+            File.Copy("data/book-test/u1.csv", Path.Combine(dir, "data/book-test/u1.csv"));
+            var loader = new DataLoader(Path.Combine(dir,"data"));
+            var notebooks = new NotebookStore(dir);
+            var study = new StudyStore(dir,loader,notebooks);
+            study.Settings.timerEnabled = false;
+            study.Settings.newExample = false;
+            study.Settings.newDictation = false;
+            study.Settings.newSpelling = true;
+            var list = study.ExtractNew(new Dictionary<string,int>{{"book-test",2}},DateTime.Now);
+            for (int i=0;i<6;i++) study.AdvancePreview();
+            study.Submit("formulate",DateTime.Now);
+            var word = study.CurrentTask().word;
+            study.Submit("miss",DateTime.Now);
+            Check(study.CurrentTask().replay && study.Undo().Equals(word) &&
+                !study.CurrentTask().replay && study.Active.tasks.Count - study.Active.taskCursor == 1,
+                "undo at retry boundary restores one original task");
+            using (var form = new StudySessionForm(study,notebooks,delegate {return false;},new AppearanceStore(dir)))
+            {
+                form.StartPosition = FormStartPosition.Manual;
+                form.Location = new Point(-30000,-30000); form.ShowInTaskbar = false;
+                form.Show(); Application.DoEvents();
+                var answer = Field<TextBox>(form,"answer");
+                answer.Text = "ap";
+                Call(form,"TogglePause"); Call(form,"TogglePause");
+                Check(answer.Text == "ap", "spelling draft survives pause");
+                Call(form,"Previous"); Call(form,"NextViewedPage");
+                Check(answer.Text == "ap", "spelling draft survives read-only history");
+                Call(form,"Previous"); Call(form,"TogglePause"); form.Close();
+            }
+            var next = new StudyStore(dir,loader,new NotebookStore(dir));
+            var resumed = next.Resume("new");
+            Check(resumed.pausedInput == "ap" && resumed.pausedQuizReviewIndex == 0,
+                "draft and history cursor stored separately");
+            using (var form = new StudySessionForm(next,notebooks,delegate {return false;},new AppearanceStore(dir)))
+            {
+                form.StartPosition = FormStartPosition.Manual;
+                form.Location = new Point(-30000,-30000); form.ShowInTaskbar = false;
+                form.Show(); Application.DoEvents();
+                Call(form,"TogglePause"); Call(form,"NextViewedPage");
+                var answer = Field<TextBox>(form,"answer");
+                Check(answer.Text == "ap", "restart while looking at history restores live draft");
+                answer.Text="apple"; Call(form,"Submit");
+                Check(next.Active == null, "restored last question completes normally");
+                form.Close();
+            }
+        }
+
+        private static void LargeNotebook()
+        {
+            string dir = Path.Combine(root,"large");
+            Directory.CreateDirectory(dir);
+            var notebook = new NotebookStore(dir);
+            var json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+            NotebookState state = json.Deserialize<NotebookState>(notebook.Snapshot());
+            string example = new string('x',1500);
+            for (int i=0; i<1400; i++)
+                state.records.Add(new NotebookRecord { word = new WordEntry { english="word"+i,
+                    chinese="测试", examples=example }, notebook=Notebooks.Wrong });
+            string snapshot = json.Serialize(state);
+            Check(snapshot.Length > 2097152, "notebook fixture exceeds old serializer limit");
+            File.WriteAllText(Path.Combine(dir,"notebook_state.json"), snapshot);
+            var loaded = new NotebookStore(dir);
+            loaded.Master(loaded.Records[0].word);
+            Check(new NotebookStore(dir).Records.Count == 1400, "large notebook saves and reloads intact");
+        }
+    }
+}

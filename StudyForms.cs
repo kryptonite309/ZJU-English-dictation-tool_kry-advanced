@@ -304,7 +304,9 @@ namespace EnglishDictationTool
         private bool speechWarningShown;
         private int previewReviewIndex = -1;
         private int quizReviewIndex = -1;
-        private StudyTask stagedExampleTask;
+        private StudyTask stagedTask;
+        private string reviewDraft = string.Empty;
+        private string LiveDraft { get { return quizReviewIndex >= 0 ? reviewDraft : answer.Text; } }
         private StudyTask lastAutoSpokenTask;
         private int exampleRevealStage;
         private bool isPaused;
@@ -464,15 +466,13 @@ namespace EnglishDictationTool
                 }
             };
             rolloverTimer.Start();
-            ShowStep();
-            if (restored != null && restored.paused)
+            if (isPaused && restored.phase == "quiz" && feedback == null)
             {
-                answer.Text = restored.pausedInput ?? string.Empty;
-                exampleRevealStage = restored.pausedRevealStage;
-                ShowStep();
-                answer.Text = restored.pausedInput ?? string.Empty;
-                answer.SelectionStart = answer.TextLength;
+                stagedTask = store.CurrentTask();
+                if (quizReviewIndex >= 0) reviewDraft = restored.pausedInput ?? string.Empty;
+                else answer.Text = restored.pausedInput ?? string.Empty;
             }
+            ShowStep();
             learningTimer = new LearningTimer(this, timerLabel,
                 restored == null ? 0 : restored.activeMilliseconds,
                 store.Settings.timerEnabled, store.Settings.timerPrecision,
@@ -490,10 +490,13 @@ namespace EnglishDictationTool
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
-            if (store.Active != null && store.Active.id == openedListId)
-                store.SaveSessionState(openedListId, answer.Text, exampleRevealStage,
-                    previewReviewIndex, quizReviewIndex, true);
-            learningTimer.Dispose();
+            store.SaveTogether(delegate
+            {
+                if (store.Active != null && store.Active.id == openedListId)
+                    store.SaveSessionState(openedListId, LiveDraft, exampleRevealStage,
+                        previewReviewIndex, quizReviewIndex, true);
+                learningTimer.Dispose();
+            });
             rolloverTimer.Stop();
             rolloverTimer.Dispose();
             pronouncer.Dispose();
@@ -548,6 +551,7 @@ namespace EnglishDictationTool
                 if (keyData == (Keys)store.Settings.undoKey) { Undo(); return true; }
                 return true;
             }
+            if (quizReviewIndex >= 0 && keyData == Keys.Enter) { Advance(); return true; }
             if (store.Active == null && OpenedList != null && keyData == Keys.Enter)
             { ShowSummary(); return true; }
             if (IsExampleQuizActive() && keyData == Keys.Enter
@@ -591,10 +595,13 @@ namespace EnglishDictationTool
         private void BeginPauseOverlay(bool persist)
         {
             if (OpenedList == null || summaryView != null) return;
-            if (persist)
-                store.SaveSessionState(openedListId, answer.Text, exampleRevealStage,
-                    previewReviewIndex, quizReviewIndex, true);
-            learningTimer.StopAndCommit();
+            store.SaveTogether(delegate
+            {
+                if (persist)
+                    store.SaveSessionState(openedListId, LiveDraft, exampleRevealStage,
+                        previewReviewIndex, quizReviewIndex, true);
+                learningTimer.StopAndCommit();
+            });
             isPaused = true;
             pauseOverlay.Visible = false;
             pronouncer.Stop();
@@ -659,7 +666,7 @@ namespace EnglishDictationTool
             if (list == null)
             {
                 pronouncer.Stop(); replay.Enabled = false;
-                stagedExampleTask = null; exampleRevealStage = 0;
+                stagedTask = null; exampleRevealStage = 0;
                 if (quizReviewIndex >= 0 && opened != null && opened.history != null
                     && quizReviewIndex < opened.history.Count)
                 {
@@ -682,7 +689,7 @@ namespace EnglishDictationTool
                 list.kind == "list_review" ? "历史列表复习" : "错题与易错词复习";
             if (list.phase == "preview")
             {
-                stagedExampleTask = null; exampleRevealStage = 0;
+                stagedTask = null; exampleRevealStage = 0;
                 quizReviewIndex = -1;
                 if (previewReviewIndex >= 0 && previewReviewIndex < list.previewCursor)
                 {
@@ -761,21 +768,12 @@ namespace EnglishDictationTool
                     + missingExamples + " 题）", Theme.Text);
                 return;
             }
-            bool newStagedQuestion = false;
-            string retainedAnswer = answer.Text;
-            if (task.mode == "example" || task.mode == "dictation")
+            // A repaint or resume of the same question must not clear a draft.
+            if (!object.ReferenceEquals(stagedTask, task))
             {
-                if (!object.ReferenceEquals(stagedExampleTask, task))
-                {
-                    stagedExampleTask = task;
-                    exampleRevealStage = 0;
-                    newStagedQuestion = true;
-                }
-            }
-            else
-            {
-                stagedExampleTask = null;
+                stagedTask = task;
                 exampleRevealStage = 0;
+                answer.Clear();
             }
             shown = task.word; shownMode = task.mode;
             replay.Enabled = pronunciationSettings.enabled;
@@ -817,11 +815,6 @@ namespace EnglishDictationTool
                     SpeakShownWord();
                 }
             }
-            else if (task.mode == "dictation")
-            {
-                display.Add("听写题", "normal");
-                display.Add("中文释义：\n" + PartOfSpeech.DisplayChinese(task.word), "meaning");
-            }
             else
             {
                 display.Add("请根据释义拼写英文：", "normal");
@@ -833,12 +826,7 @@ namespace EnglishDictationTool
             if (missingExamples > 0)
                 Append("\n该单词暂时没有例句（已跳过 " + missingExamples + " 题）", Theme.Text);
             answer.Enabled = true;
-            if ((task.mode != "example" && task.mode != "dictation") || newStagedQuestion) answer.Clear();
-            else
-            {
-                answer.Text = retainedAnswer;
-                answer.SelectionStart = answer.TextLength;
-            }
+            answer.SelectionStart = answer.TextLength;
             answer.Focus();
             previous.Enabled = list.history != null && list.history.Count > 0;
             advance.Enabled = task.mode == "example"
@@ -879,6 +867,11 @@ namespace EnglishDictationTool
                 StudyList opened = list ?? store.Lists.FirstOrDefault(x => x.id == openedListId);
                 quizReviewIndex = opened != null && quizReviewIndex + 1 < opened.history.Count
                     ? quizReviewIndex + 1 : -1;
+                if (quizReviewIndex < 0 && list != null)
+                {
+                    answer.Text = reviewDraft;
+                    reviewDraft = string.Empty;
+                }
                 ShowStep();
                 return;
             }
@@ -898,6 +891,7 @@ namespace EnglishDictationTool
         private void AdvanceOrExample()
         {
             if (feedback != null) { ContinueFeedback(); return; }
+            if (quizReviewIndex >= 0) { Advance(); return; }
             if (store.Active == null) { ShowSummary(); return; }
             if (IsExampleQuizActive()) AdvanceExampleOrSubmit();
             else if (IsDictationQuizActive()) RevealDictationMeaning();
@@ -996,6 +990,7 @@ namespace EnglishDictationTool
                 if (opened == null || opened.history == null) return;
                 int target = quizReviewIndex < 0 ? opened.history.Count - 1 : quizReviewIndex - 1;
                 if (target < 0) return;
+                if (quizReviewIndex < 0) reviewDraft = answer.Text;
                 quizReviewIndex = target;
             }
             ShowStep();
@@ -1020,6 +1015,7 @@ namespace EnglishDictationTool
                 }
                 display.Add("例句填空：\n" + prompt, "example");
             }
+            else if (task.mode == "dictation") display.Add("听写题", "normal");
             else
             {
                 display.Add("根据释义拼写英文：", "normal");
@@ -1054,20 +1050,22 @@ namespace EnglishDictationTool
             List<string> accepted = store.AcceptedAnswersForTask(answeredTask);
             try
             {
-                AnswerOutcome result = store.Submit(entered, DateTime.Now);
+                AnswerOutcome result = null;
+                store.SaveTogether(delegate
+                {
+                    result = store.Submit(entered, DateTime.Now);
+                    feedback = result.Correct ? null : new AnswerFeedback { word = answeredWord,
+                        input = entered, answer = result.CorrectAnswer, mode = answeredTask.mode,
+                        correct = false, difference = SpellingDifference.Report(entered, accepted) };
+                    OpenedList.feedback = feedback;
+                    if (store.Active == null) learningTimer.StopAndCommit();
+                });
                 if (result.Correct)
                 {
-                    feedback = null; OpenedList.feedback = null; store.Save();
                     pronouncer.Stop();
-                    if (store.Active == null) learningTimer.StopAndCommit();
                     ShowStep();
                     return;
                 }
-                feedback = new AnswerFeedback { word = answeredWord, input = entered, answer = result.CorrectAnswer,
-                    mode = answeredTask.mode, correct = result.Correct, difference = SpellingDifference.Report(entered, accepted) };
-                OpenedList.feedback = feedback;
-                store.Save();
-                if (store.Active == null) learningTimer.StopAndCommit();
                 ShowFeedback();
                 if (!result.Correct) SpeakShownWord();
                 if (result.MovedToErrorProne) Append("已达到门槛，移入易错本。", Theme.Text);
@@ -1094,10 +1092,12 @@ namespace EnglishDictationTool
         {
             if (previewReviewIndex >= 0 || quizReviewIndex >= 0) return;
             pronouncer.Stop();
+            StudyTask live = feedback == null ? stagedTask : null;
             WordEntry word = store.Undo();
             if (word == null) return;
+            if (live != null && StudyStore.SamePendingTask(live, store.CurrentTask()))
+                stagedTask = store.CurrentTask();
             feedback = null;
-            if (OpenedList != null) { OpenedList.feedback = null; store.Save(); }
             ShowStep();
             Append("已撤销：" + GameEngine.CleanEnglish(word) + "；当前题不变，下题重做该词。", Theme.Text);
         }

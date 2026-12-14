@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Windows;
@@ -149,12 +150,16 @@ namespace EnglishDictationTool
         private BackgroundAppearance background;
         private BitmapImage image;
         private System.Windows.Media.MediaPlayer player;
+        private string mediaPath;
         private bool mediaOpened;
         private bool playbackActive;
         private bool disposed;
         private int selectedIndex;
         private double wheelOffset;
-        private DateTime lastWheel = DateTime.MinValue;
+        private int wheelRemainder;
+        private long lastWheelTimestamp;
+        private readonly Stopwatch motionClock = new Stopwatch();
+        private WpfRect upHit, downHit;
         private string[] metrics = { "0", "0", "0", "0" };
         private string eyebrow = "01  NEW WORDS";
         private string heading = "学习新词";
@@ -224,11 +229,17 @@ namespace EnglishDictationTool
             { Interval = TimeSpan.FromMilliseconds(16) };
             motionTimer.Tick += delegate
             {
-                wheelOffset *= .78d;
+                // Use elapsed time so 16 and 32 ms dispatcher ticks settle alike.
+                // Bound a delayed frame to avoid jumping a row after a UI stall.
+                double elapsed = Math.Min(40d, motionClock.Elapsed.TotalMilliseconds);
+                motionClock.Restart();
+                double easing = 1d - Math.Pow(.78d, elapsed / 16d);
+                wheelOffset -= Math.Sign(wheelOffset) * Math.Min(.35d, Math.Abs(wheelOffset) * easing);
                 if (Math.Abs(wheelOffset) < .004d)
                 {
                     wheelOffset = 0d;
                     motionTimer.Stop();
+                    motionClock.Reset();
                 }
                 InvalidateVisual();
             };
@@ -256,27 +267,41 @@ namespace EnglishDictationTool
             appearance = store;
             background = null;
             if (appearance != null) appearance.Settings.backgrounds.TryGetValue(key, out background);
-            CloseMedia();
-            image = null;
             string path = appearance == null || background == null
                 ? null : appearance.ImagePath(background);
+            // Changing fonts, shade or layout does not require a new decoder.
+            if (player != null && string.Equals(path, mediaPath, StringComparison.OrdinalIgnoreCase))
+            {
+                InvalidateVisual();
+                return;
+            }
+            CloseMedia();
+            image = null;
             if (AppearanceStore.IsVideo(path))
             {
                 player = new System.Windows.Media.MediaPlayer
                 { Volume = 0d, IsMuted = true, ScrubbingEnabled = true };
+                var openedPlayer = player;
+                mediaPath = path;
                 player.MediaOpened += delegate
                 {
+                    if (disposed || player != openedPlayer) return;
                     mediaOpened = true;
                     InvalidateVisual();
                     if (playbackActive) player.Play();
                 };
                 player.MediaEnded += delegate
                 {
-                    if (player == null) return;
+                    if (disposed || player != openedPlayer) return;
                     player.Position = TimeSpan.Zero;
                     if (playbackActive) player.Play();
                 };
-                player.MediaFailed += delegate { mediaOpened = false; InvalidateVisual(); };
+                player.MediaFailed += delegate
+                {
+                    if (disposed || player != openedPlayer) return;
+                    CloseMedia();
+                    InvalidateVisual();
+                };
                 player.Open(new Uri(path));
             }
             else if (!string.IsNullOrEmpty(path))
@@ -298,6 +323,7 @@ namespace EnglishDictationTool
 
         public void SetPlaybackActive(bool active)
         {
+            if (disposed || playbackActive == active) return;
             playbackActive = active;
             if (player == null || !mediaOpened) return;
             if (active) player.Play(); else player.Pause();
@@ -310,7 +336,14 @@ namespace EnglishDictationTool
         {
             if (values != null && values.Length >= 4) metrics = (string[])values.Clone();
             int index = Array.IndexOf(keys, selectedKey);
-            if (index >= 0) selectedIndex = index;
+            if (index >= 0 && index != selectedIndex)
+            {
+                selectedIndex = index;
+                wheelOffset = 0d;
+                motionTimer.Stop();
+                motionClock.Reset();
+                wheelRemainder = 0;
+            }
             this.eyebrow = eyebrow ?? string.Empty;
             this.heading = heading ?? string.Empty;
             this.description = description ?? string.Empty;
@@ -567,12 +600,9 @@ namespace EnglishDictationTool
                 PixelX(120d * scale, dpiX));
             double centerYPx = yPx + heightPx / 2d;
             double spacingPx = 78d * scale;
-            for (int index = 0; index < 4; index++)
+            for (int index = 0; index < keys.Length; index++)
             {
-                int logicalDistance = index - selectedIndex;
-                if (logicalDistance > 2) logicalDistance -= 4;
-                if (logicalDistance < -2) logicalDistance += 4;
-                double distance = logicalDistance + wheelOffset;
+                double distance = WheelDistance(index);
                 if (Math.Abs(distance) > 1.6d)
                 {
                     modeHits[index] = WpfRect.Empty;
@@ -588,7 +618,8 @@ namespace EnglishDictationTool
                     dc.DrawRoundedRectangle(new SolidColorBrush(WpfColor.FromArgb(
                         (byte)(36d + focusAmount * 22d), 37, 42, 50)), null, row,
                         PixelX(16d, dpiX), PixelY(16d, dpiY));
-                byte alpha = (byte)(62d + 193d * focusAmount);
+                double visibility = Math.Min(1d, (1.6d - Math.Abs(distance)) / .6d);
+                byte alpha = (byte)(62d * visibility + 193d * focusAmount);
                 WpfBrush ink = new SolidColorBrush(WpfColor.FromArgb(alpha, 244, 244, 245));
                 DrawVisuallyCenteredWheelText(dc, names[index], row,
                     PointSize((14.2d + focusAmount * 15.3d) * scale),
@@ -596,6 +627,8 @@ namespace EnglishDictationTool
             }
             Pen arrow = new Pen(soft, PixelX(1.6d, dpiX));
             double arrowXPx = xPx + widthPx - 18d;
+            upHit = PixelRect(arrowXPx - 17d, yPx, 34d, 32d, dpiX, dpiY);
+            downHit = PixelRect(arrowXPx - 17d, yPx + heightPx - 32d, 34d, 32d, dpiX, dpiY);
             dc.DrawLine(arrow, new WpfPoint(PixelX(arrowXPx - 5d, dpiX), PixelY(yPx + 18d, dpiY)),
                 new WpfPoint(PixelX(arrowXPx, dpiX), PixelY(yPx + 13d, dpiY)));
             dc.DrawLine(arrow, new WpfPoint(PixelX(arrowXPx, dpiX), PixelY(yPx + 13d, dpiY)),
@@ -826,16 +859,32 @@ namespace EnglishDictationTool
 
         private void OnWheel(object sender, MouseWheelEventArgs e)
         {
-            DateTime now = DateTime.UtcNow;
-            if ((now - lastWheel).TotalMilliseconds < 145d) return;
-            lastWheel = now;
-            Step(e.Delta < 0 ? 1 : -1);
-            if (WheelUsed != null) WheelUsed();
             e.Handled = true;
+            if (e.Delta == 0) return;
+            long now = Stopwatch.GetTimestamp();
+            if (Math.Sign(wheelRemainder) != Math.Sign(e.Delta)
+                || now - lastWheelTimestamp > Stopwatch.Frequency / 2) wheelRemainder = 0;
+            lastWheelTimestamp = now;
+            wheelRemainder += e.Delta;
+            int steps = wheelRemainder / Mouse.MouseWheelDeltaForOneLine;
+            wheelRemainder %= Mouse.MouseWheelDeltaForOneLine;
+            if (steps == 0) return;
+            Step(-steps);
+            if (WheelUsed != null) WheelUsed();
+        }
+
+        // Wrap after applying the animation so the outgoing row stays on its side.
+        private double WheelDistance(int index)
+        {
+            double distance = (index - selectedIndex + wheelOffset) % keys.Length;
+            if (distance > keys.Length / 2d) distance -= keys.Length;
+            if (distance < -keys.Length / 2d) distance += keys.Length;
+            return distance;
         }
 
         private void OnKeyPressed(object sender, KeyEventArgs e)
         {
+            if (e.Key == Key.Up || e.Key == Key.Down) wheelRemainder = 0;
             if (e.Key == Key.Up) { Step(-1); e.Handled = true; }
             else if (e.Key == Key.Down) { Step(1); e.Handled = true; }
             else if (e.Key == Key.Enter && primaryEnabled)
@@ -847,9 +896,14 @@ namespace EnglishDictationTool
 
         private void Step(int direction)
         {
-            int next = (selectedIndex + direction + keys.Length) % keys.Length;
+            int next = (selectedIndex + direction % keys.Length + keys.Length) % keys.Length;
             selectedIndex = next;
-            wheelOffset = direction > 0 ? -1d : 1d;
+            // Preserve every row's current position, including during a reversal.
+            wheelOffset += direction;
+            // Discard only complete turns when input outruns rendering.
+            if (Math.Abs(wheelOffset) >= keys.Length + 1)
+                wheelOffset %= keys.Length;
+            if (!motionTimer.IsEnabled) motionClock.Restart();
             motionTimer.Start();
             InvalidateVisual();
             if (ModeRequested != null) ModeRequested(keys[next]);
@@ -871,6 +925,8 @@ namespace EnglishDictationTool
             if (settingsHit.Contains(point)) return "settings";
             if (githubHit.Contains(point)) return "github";
             if (emailHit.Contains(point)) return "email";
+            if (upHit.Contains(point)) return "wheel-up";
+            if (downHit.Contains(point)) return "wheel-down";
             if (primaryHit.Contains(point)) return "primary";
             if (secondaryVisible && secondaryHit.Contains(point)) return "secondary";
             for (int index = 0; index < modeHits.Length; index++)
@@ -900,7 +956,12 @@ namespace EnglishDictationTool
 
         private void ActivateHit(string hit)
         {
-            if (hit == "help" && HelpRequested != null) HelpRequested();
+            if (hit == "wheel-up" || hit == "wheel-down")
+            {
+                wheelRemainder = 0;
+                Step(hit == "wheel-up" ? -1 : 1);
+            }
+            else if (hit == "help" && HelpRequested != null) HelpRequested();
             else if (hit == "settings" && SettingsRequested != null) SettingsRequested();
             else if (hit == "github" && GithubRequested != null) GithubRequested();
             else if (hit == "email" && EmailRequested != null) EmailRequested();
@@ -913,11 +974,9 @@ namespace EnglishDictationTool
                 int index;
                 if (int.TryParse(hit.Substring(5), out index) && index != selectedIndex)
                 {
-                    int direction = index > selectedIndex ? 1 : -1;
-                    selectedIndex = index;
-                    wheelOffset = direction > 0 ? -1d : 1d;
-                    motionTimer.Start();
-                    if (ModeRequested != null) ModeRequested(keys[index]);
+                    // Target the visible copy of the row even after a wrap.
+                    wheelRemainder = 0;
+                    Step((int)Math.Round(WheelDistance(index) - wheelOffset));
                 }
             }
         }
@@ -930,11 +989,10 @@ namespace EnglishDictationTool
         private void CloseMedia()
         {
             mediaOpened = false;
-            if (player != null)
-            {
-                player.Close();
-                player = null;
-            }
+            mediaPath = null;
+            var old = player;
+            player = null;
+            if (old != null) old.Close();
         }
 
         public void Dispose()
@@ -942,6 +1000,7 @@ namespace EnglishDictationTool
             if (disposed) return;
             disposed = true;
             motionTimer.Stop();
+            motionClock.Reset();
             CloseMedia();
             image = null;
         }

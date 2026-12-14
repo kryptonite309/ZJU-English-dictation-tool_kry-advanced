@@ -374,9 +374,70 @@ namespace EnglishDictationTool
                 ? record.lastAnsweredAt : record.lastEditedAt;
         }
 
+        internal NotebookRecord CopyRecord(WordEntry word)
+        {
+            NotebookRecord record = FindRecord(word);
+            return record == null ? null : new JavaScriptSerializer { MaxJsonLength = int.MaxValue }
+                .Deserialize<NotebookRecord>(Serialize(record));
+        }
+
+        internal string LearningStamp(WordEntry word)
+        {
+            NotebookRecord record = FindRecord(word) ?? new NotebookRecord { notebook = Notebooks.None };
+            // Favorites and their edit timestamps are independent of learning undo.
+            return Serialize(new { record.notebook, record.correctCount, record.exampleCorrectCount,
+                record.dictationCorrectCount, record.spellingCorrectCount, record.errorCount,
+                record.lastAnsweredAt, record.lastProblemAttemptAt, record.lastProblemCompletedAt,
+                record.lastProblemResult });
+        }
+
+        internal void RestoreLearningRecord(WordEntry word, NotebookRecord before, List<WordEntry> recent)
+        {
+            NotebookRecord current = FindRecord(word);
+            if (current == null && before != null)
+            {
+                current = new NotebookRecord { word = word, favoriteFolderIds = new List<string>() };
+                state.records.Add(current);
+            }
+            if (current != null)
+            {
+                if (before == null && !current.favorite && current.problemDrawCount == 0)
+                    state.records.Remove(current);
+                else
+                {
+                    NotebookRecord old = before ?? new NotebookRecord { notebook = Notebooks.None };
+                    current.notebook = old.notebook;
+                    current.correctCount = old.correctCount;
+                    current.exampleCorrectCount = old.exampleCorrectCount;
+                    current.dictationCorrectCount = old.dictationCorrectCount;
+                    current.spellingCorrectCount = old.spellingCorrectCount;
+                    current.errorCount = old.errorCount;
+                    current.lastAnsweredAt = old.lastAnsweredAt;
+                    current.lastEditedAt = old.lastEditedAt;
+                    current.lastProblemAttemptAt = old.lastProblemAttemptAt;
+                    current.lastProblemCompletedAt = old.lastProblemCompletedAt;
+                    current.lastProblemResult = old.lastProblemResult;
+                }
+            }
+            if (recent != null && state.recent.Count > 0
+                && DataLoader.WordKey(state.recent[0]) == DataLoader.WordKey(word))
+                state.recent = recent.Take(5).ToList();
+            Save();
+        }
+
         public string Snapshot()
         {
             return Serialize(state);
+        }
+
+        internal void RestoreOneFromSnapshot(WordEntry word, string json)
+        {
+            NotebookState old = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }
+                .Deserialize<NotebookState>(json);
+            Validate(old);
+            string key = DataLoader.WordKey(word);
+            RestoreLearningRecord(word, old.records.FirstOrDefault(x => DataLoader.WordKey(x.word) == key),
+                old.recent);
         }
 
         public void RestoreSnapshot(string json)
@@ -385,7 +446,7 @@ namespace EnglishDictationTool
             List<NotebookRecord> favorites = state.records.Where(x => x.favorite).ToList();
             List<FavoriteFolder> folders = state.favoriteFolders;
             string defaultId = state.defaultFavoriteFolderId;
-            NotebookState restored = new JavaScriptSerializer().Deserialize<NotebookState>(json);
+            NotebookState restored = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Deserialize<NotebookState>(json);
             Validate(restored);
             state = restored;
             state.favoriteFolders = folders; state.defaultFavoriteFolderId = defaultId;
@@ -720,7 +781,7 @@ namespace EnglishDictationTool
             if (File.Exists(legacyWrongPath))
             {
                 string json = File.ReadAllText(legacyWrongPath, Encoding.UTF8);
-                List<WordEntry> oldWords = new JavaScriptSerializer().Deserialize<List<WordEntry>>(json);
+                List<WordEntry> oldWords = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Deserialize<List<WordEntry>>(json);
                 if (oldWords == null) throw new InvalidDataException("旧错题本不是单词数组，迁移已停止。");
                 foreach (WordEntry word in oldWords.Where(item => item != null).Distinct())
                 {
@@ -736,13 +797,13 @@ namespace EnglishDictationTool
             }
 
             state = migrated;
-            WriteAtomically(statePath, Serialize(state));
+            ProgressFiles.AtomicWrite(statePath, Serialize(state));
         }
 
         private void Load()
         {
             string json = File.ReadAllText(statePath, Encoding.UTF8);
-            NotebookState loaded = new JavaScriptSerializer().Deserialize<NotebookState>(json);
+            NotebookState loaded = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Deserialize<NotebookState>(json);
             Validate(loaded);
             state = loaded;
             state.recent = state.recent.Where(item => item != null).Take(5).ToList();
@@ -763,23 +824,20 @@ namespace EnglishDictationTool
 
         private void Save()
         {
-            WriteAtomically(statePath, Serialize(state));
-            // Keep the old format available to older builds and to external editors.
-            WriteAtomically(legacyWrongPath, Serialize(GetWords(Notebooks.Wrong)));
-            if (Changed != null) Changed(this, EventArgs.Empty);
+            ProgressFiles.Save(projectRoot, this, delegate
+            {
+                ProgressFiles.Stage(statePath, Serialize(state));
+                // Retain the legacy export but avoid rewriting an identical file.
+                string wrong = Serialize(GetWords(Notebooks.Wrong));
+                if (!File.Exists(legacyWrongPath) || File.ReadAllText(legacyWrongPath, Encoding.UTF8) != wrong)
+                    ProgressFiles.Stage(legacyWrongPath, wrong);
+            }, delegate { if (Changed != null) Changed(this, EventArgs.Empty); });
         }
 
         private static string Serialize(object value)
         {
-            return new JavaScriptSerializer().Serialize(value);
+            return new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(value);
         }
 
-        private static void WriteAtomically(string path, string content)
-        {
-            string temporary = path + ".tmp";
-            File.WriteAllText(temporary, content, new UTF8Encoding(false));
-            if (File.Exists(path)) File.Replace(temporary, path, null);
-            else File.Move(temporary, path);
-        }
     }
 }

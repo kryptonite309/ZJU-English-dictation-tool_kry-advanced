@@ -52,11 +52,7 @@ namespace EnglishDictationTool
         {
             progress.version = "1.3.5";
             progress.revision = 2;
-            string temporary = path + ".tmp";
-            File.WriteAllText(temporary, new JavaScriptSerializer().Serialize(progress),
-                new UTF8Encoding(false));
-            if (File.Exists(path)) File.Replace(temporary, path, null);
-            else File.Move(temporary, path);
+            ProgressFiles.AtomicWrite(path, new JavaScriptSerializer().Serialize(progress));
         }
     }
 

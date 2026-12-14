@@ -29,6 +29,8 @@ namespace EnglishDictationTool
         private readonly int priority;
         private MediaPlayer player;
         private Bitmap frame;
+        private DrawingVisual visual;
+        private RenderTargetBitmap rendered;
         private bool playing;
         private bool failed;
         private bool opened;
@@ -83,9 +85,11 @@ namespace EnglishDictationTool
         {
             if (player != null) return;
             player = new MediaPlayer { Volume = 0d, IsMuted = true, ScrubbingEnabled = true };
+            MediaPlayer openedPlayer = player;
             player.MediaOpened += delegate
             {
-                if (player == null || player.NaturalVideoWidth < 1)
+                if (disposed || player != openedPlayer) return;
+                if (player.NaturalVideoWidth < 1 || player.NaturalVideoHeight < 1)
                 {
                     Fail("视频中没有可播放的画面。");
                     return;
@@ -96,11 +100,12 @@ namespace EnglishDictationTool
             player.MediaFailed += delegate(object sender,
                 System.Windows.Media.ExceptionEventArgs args)
             {
+                if (disposed || player != openedPlayer) return;
                 Fail(args.ErrorException == null ? "解码失败" : args.ErrorException.Message);
             };
             player.MediaEnded += delegate
             {
-                if (player == null) return;
+                if (disposed || player != openedPlayer) return;
                 Loops++;
                 player.Position = TimeSpan.Zero;
                 if (playing) player.Play();
@@ -136,21 +141,23 @@ namespace EnglishDictationTool
             int naturalWidth = Math.Max(1, player.NaturalVideoWidth);
             int naturalHeight = Math.Max(1, player.NaturalVideoHeight);
             int requestedWidth = Math.Max(320, Math.Min(1280, owner.ClientSize.Width));
-            double scale = Math.Min(1d, (double)requestedWidth / naturalWidth);
+            // Bound portrait and extremely tall inputs as well as landscape video.
+            double scale = Math.Min(1d, Math.Min((double)requestedWidth / naturalWidth,
+                1280d / naturalHeight));
             int width = Math.Max(1, (int)Math.Round(naturalWidth * scale));
             int height = Math.Max(1, (int)Math.Round(naturalHeight * scale));
-            DrawingVisual visual = new DrawingVisual();
-            using (DrawingContext drawing = visual.RenderOpen())
-                drawing.DrawVideo(player, new System.Windows.Rect(0, 0, width, height));
-            RenderTargetBitmap rendered = new RenderTargetBitmap(width, height,
-                96d, 96d, PixelFormats.Pbgra32);
-            rendered.Render(visual);
-
-            if (frame == null || frame.Width != width || frame.Height != height)
+            // WPF keeps the drawing linked to the player. Reuse both native surfaces
+            // until the render size changes, instead of allocating one per frame.
+            if (rendered == null || rendered.PixelWidth != width || rendered.PixelHeight != height)
             {
+                visual = new DrawingVisual();
+                using (DrawingContext drawing = visual.RenderOpen())
+                    drawing.DrawVideo(player, new System.Windows.Rect(0, 0, width, height));
+                rendered = new RenderTargetBitmap(width, height, 96d, 96d, PixelFormats.Pbgra32);
                 if (frame != null) frame.Dispose();
                 frame = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
             }
+            rendered.Render(visual);
             BitmapData data = frame.LockBits(new Rectangle(0, 0, width, height),
                 ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
             try
@@ -163,12 +170,22 @@ namespace EnglishDictationTool
             owner.Invalidate();
         }
 
+        private void ReleasePlayer()
+        {
+            MediaPlayer old = player;
+            player = null;
+            playing = opened = false;
+            rendered = null;
+            visual = null;
+            if (old != null) old.Close();
+        }
+
         private void Fail(string message)
         {
             failed = true;
             playing = false;
             error = "视频背景无法播放，请换用 H.264 MP4 或 WMV。";
-            if (player != null) { player.Close(); player = null; }
+            ReleasePlayer();
             owner.Invalidate();
         }
 
@@ -214,7 +231,7 @@ namespace EnglishDictationTool
             disposed = true;
             instances.Remove(this);
             owner.Disposed -= OwnerDisposed;
-            if (player != null) { player.Close(); player = null; }
+            ReleasePlayer();
             if (frame != null) { frame.Dispose(); frame = null; }
             if (instances.Count == 0) clock.Stop();
         }

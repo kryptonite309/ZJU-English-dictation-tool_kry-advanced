@@ -47,7 +47,8 @@ namespace EnglishDictationTool
 
     internal sealed class UpdateService
     {
-        public const string CurrentVersion = "1.4.3";
+        public const string CurrentVersion = "1.4.4";
+        public const string DisplayVersion = "v" + CurrentVersion;
         private const string ReleasesApi = "https://api.github.com/repos/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/latest";
         private readonly string root;
         private readonly BackupService backups;
@@ -77,7 +78,7 @@ namespace EnglishDictationTool
                     if (update == null)
                     {
                         if (!silentNetworkErrors)
-                            MessageBox.Show(owner, "当前已是最新版本 v" + CurrentVersion + "。",
+                            MessageBox.Show(owner, "当前为 " + DisplayVersion + "，暂无更新的正式版。",
                                 "检查更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
                         return;
                     }
@@ -201,10 +202,7 @@ namespace EnglishDictationTool
                 try { using (Process process = Process.GetProcessById(waitPid)) process.WaitForExit(); }
                 catch (ArgumentException) { }
                 string beforeHash = FileHash(source);
-                string staged = target + ".update.tmp";
-                File.Copy(source, staged, true);
-                File.Copy(staged, target, true);
-                File.Delete(staged);
+                ProgressFiles.AtomicCopy(source, target);
                 if (!string.Equals(beforeHash, FileHash(target), StringComparison.OrdinalIgnoreCase))
                     throw new IOException("安装后文件校验失败。");
                 WriteReport(report, true, null);
@@ -214,7 +212,7 @@ namespace EnglishDictationTool
             }
             catch (Exception error)
             {
-                try { if (File.Exists(previous)) File.Copy(previous, target, true); }
+                try { if (File.Exists(previous)) ProgressFiles.AtomicCopy(previous, target); }
                 catch { }
                 WriteReport(report, false, error.ToString());
                 try { if (restart) Process.Start(new ProcessStartInfo(target) { UseShellExecute = true,

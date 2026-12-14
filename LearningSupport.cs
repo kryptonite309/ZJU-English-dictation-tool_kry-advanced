@@ -118,7 +118,7 @@ namespace EnglishDictationTool
         private readonly Action<long> commit;
         private readonly Timer timer;
         private long savedMilliseconds;
-        private DateTime segmentStarted;
+        private readonly System.Diagnostics.Stopwatch segment = new System.Diagnostics.Stopwatch();
         private bool running;
         private bool enabled;
         private string precision;
@@ -141,7 +141,7 @@ namespace EnglishDictationTool
             get
             {
                 return savedMilliseconds + (running
-                    ? Math.Max(0L, (long)(DateTime.UtcNow - segmentStarted).TotalMilliseconds) : 0L);
+                    ? segment.ElapsedMilliseconds : 0L);
             }
         }
 
@@ -149,7 +149,7 @@ namespace EnglishDictationTool
         {
             bool shouldRun = enabled && mayRun != null && mayRun()
                 && owner.Visible && owner.FindForm() != null && owner.FindForm().ContainsFocus;
-            if (shouldRun && !running) { segmentStarted = DateTime.UtcNow; running = true; }
+            if (shouldRun && !running) { segment.Restart(); running = true; }
             else if (!shouldRun && running) CommitSegment();
             if (label != null)
             {
@@ -165,7 +165,8 @@ namespace EnglishDictationTool
 
         private void CommitSegment()
         {
-            long delta = Math.Max(0L, (long)(DateTime.UtcNow - segmentStarted).TotalMilliseconds);
+            segment.Stop();
+            long delta = segment.ElapsedMilliseconds;
             running = false;
             if (delta <= 0) return;
             savedMilliseconds += delta;

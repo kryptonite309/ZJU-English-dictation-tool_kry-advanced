@@ -1,10 +1,16 @@
-param(
-    [string]$OutputDirectory = "..\_build"
+﻿param(
+    [string]$OutputDirectory = "",
+    [switch]$StabilityTests
 )
 
 $ErrorActionPreference = "Stop"
 $sourceDirectory = Split-Path -Parent $MyInvocation.MyCommand.Path
-$outputDirectoryPath = [System.IO.Path]::GetFullPath((Join-Path $sourceDirectory $OutputDirectory))
+if (-not $OutputDirectory) {
+    $OutputDirectory = if (Test-Path (Join-Path $sourceDirectory 'data\book2')) { '.\_build' } else { '..\_build' }
+}
+$outputDirectoryPath = if ([System.IO.Path]::IsPathRooted($OutputDirectory)) {
+    [System.IO.Path]::GetFullPath($OutputDirectory)
+} else { [System.IO.Path]::GetFullPath((Join-Path $sourceDirectory $OutputDirectory)) }
 $compiler = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 
 if (-not (Test-Path -LiteralPath $compiler)) {
@@ -34,14 +40,21 @@ $systemXaml = Find-FrameworkAssembly "System.Xaml.dll"
 
 New-Item -ItemType Directory -Force -Path $outputDirectoryPath | Out-Null
 
+$outputFile = Join-Path $outputDirectoryPath "main.exe"
+$target = @("/target:winexe")
+if ($StabilityTests) {
+    $outputFile = Join-Path $outputDirectoryPath "StabilityTests.exe"
+    $target = @("/target:exe", "/main:EnglishDictationTool.StabilityTests",
+        "$sourceDirectory\tests\StabilityTests.cs")
+}
+
 & $compiler `
     /nologo `
-    /target:winexe `
     /platform:x64 `
     /optimize+ `
     /win32manifest:"$sourceDirectory\app.manifest" `
     /win32icon:"$sourceDirectory\app.ico" `
-    /out:"$outputDirectoryPath\main.exe" `
+    /out:"$outputFile" `
     /reference:System.dll `
     /reference:System.Core.dll `
     /reference:System.Drawing.dll `
@@ -55,6 +68,8 @@ New-Item -ItemType Directory -Force -Path $outputDirectoryPath | Out-Null
     /reference:"$presentationFramework" `
     /reference:"$windowsFormsIntegration" `
     /reference:"$systemXaml" `
+    @target `
+    "$sourceDirectory\ProgressFiles.cs" `
     "$sourceDirectory\Main.cs" `
     "$sourceDirectory\ModernUI.cs" `
     "$sourceDirectory\HomeDashboard.cs" `
@@ -91,4 +106,4 @@ if ($LASTEXITCODE -ne 0) {
     throw "构建失败，退出代码: $LASTEXITCODE"
 }
 
-Get-Item -LiteralPath "$outputDirectoryPath\main.exe"
+Get-Item -LiteralPath $outputFile
