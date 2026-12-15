@@ -203,6 +203,22 @@ namespace EnglishDictationTool
                 && engine.GetExampleQuestion().answer == "goes" && engine.CheckAnswer("goes").Correct
                 && engine.GetExampleQuestion().answer == "went" && !engine.CheckAnswer("go").Correct,
                 "targeted pause, restart, no infinitive substitution");
+            restored.FinishCurrent();
+            engine.StartTargeted(words, "word");
+            restored.Begin(engine, "adaptive");
+            var time = DateTime.Now;
+            var missed = engine.GetNextQuestion();
+            var outcome = engine.CheckAnswer("dive too");
+            restored.RecordAttempt(missed, "word", 0, outcome.Correct, time,
+                new AnswerFeedback { input = "dive too", answer = missed.english, word = missed, mode = "word" });
+            var plan = SmartReview.Build(study,restored,notebooks,loader,time);
+            Check(plan.DueWords == 1 && plan.Select("word",SmartReview.Filter.Pending)
+                .Single().Word.english == missed.english, "one miss enters adaptive plan");
+            var corrected = time.AddSeconds(1);
+            restored.RecordAttempt(missed,"word",0,true,corrected);
+            Check(SmartReview.DueCount(study,restored,notebooks,loader,corrected) == 0
+                && SmartReview.DueCount(study,restored,notebooks,loader,corrected.AddDays(1)) == 1,
+                "correction deferred until next study day");
         }
 
         private static void Goals()
@@ -330,6 +346,8 @@ namespace EnglishDictationTool
             SpellingCoachTests.Run(root);
             Check(true,"SpellingCoach module");
             Targeted();
+            SmartReviewTests.Run(root);
+            Check(true,"SmartReview module");
             Goals();
             Recovery();
             FreePractice();

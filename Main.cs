@@ -1417,6 +1417,7 @@ namespace EnglishDictationTool
         public static string Module(string kind)
         {
             if (kind == "coach") return "拼写巩固";
+            if (kind == "adaptive") return "智能复习";
             if (kind == "problem_free") return "错题自由模式";
             if (kind == "favorites") return "收藏夹练习";
             return "自由练习";

@@ -40,6 +40,15 @@ namespace EnglishDictationTool
             MinimumSize = new Size(780, 550);
             DoubleBuffered = true;
             ResizeRedraw = true;
+            var plan = SmartReview.Build(study, practice, notebooks, loader, DateTime.Now);
+            AddLink("智能复习", plan.DueWords > 0 ? "有 " + plan.DueWords + " 个词建议今天复习" :
+                "今天暂无到期词，可查看计划", RewardVisuals.Gold, delegate
+            {
+                Kind = "adaptive";
+                if (plan.Today != StudyStore.StudyDay(DateTime.Now))
+                    plan = SmartReview.Build(this.study, this.practice, this.notebooks, this.loader, DateTime.Now);
+                SmartReview.Show(this, plan, SelectDrill);
+            });
             AddLink("拼写复盘", "查错因，选择要巩固的词", RewardVisuals.Mint, delegate
             {
                 Kind = "coach";

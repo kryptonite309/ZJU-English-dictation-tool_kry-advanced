@@ -47,6 +47,7 @@ if ($StabilityTests) {
     $target = @("/target:exe", "/main:EnglishDictationTool.StabilityTests",
         "$sourceDirectory\tests\StabilityTests.cs",
         "$sourceDirectory\tests\SpellingCoachTests.cs",
+        "$sourceDirectory\tests\SmartReviewTests.cs",
         "$sourceDirectory\tests\PhraseTests.cs")
 }
 
@@ -74,6 +75,7 @@ if ($StabilityTests) {
     "$sourceDirectory\LearningCenter.cs" `
     "$sourceDirectory\PracticeLaunch.cs" `
     "$sourceDirectory\SpellingCoach.cs" `
+    "$sourceDirectory\SmartReview.cs" `
     "$sourceDirectory\LearningGoals.cs" `
     "$sourceDirectory\RewardVisuals.cs" `
     "$sourceDirectory\PhraseAnswers.cs" `
