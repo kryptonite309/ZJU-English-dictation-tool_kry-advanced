@@ -142,19 +142,19 @@ namespace EnglishDictationTool
             return new[] {
                 new OnboardingStep { Chapter = 1, Target = "mode_wheel", Path = "选择模式",
                     Title = "今天想怎么练？",
-                    Description = "「新学」按计划抽词，先看后练。\n「自由练习」由你选择词书、单元和题型。" },
+                    Description = "「新学」按计划抽词，先看后练。\n「自由练习」能跨词书勾选单元，自选题型。" },
                 new OnboardingStep { Chapter = 2, Target = "example", Path = "新学  /  例句填空",
                     Title = "先看单词，再放回句子",
                     Description = "新学时先预习，再练习选好的题型。\n这次试试例句填空，留意句子里的词形。" },
                 new OnboardingStep { Chapter = 2, Target = "phrase", Path = "自由练习  /  普通拼写",
                     Title = "试一下词组拼写",
-                    Description = "在设置中选词书和单元，再打开自由练习窗口。\n点「开始自由练习」后，就能按选好的题型练习。" },
+                    Description = "在设置里勾选单元，再打开自由练习窗口。\n点「开始自由练习」后，就能按选好的题型练习。" },
                 new OnboardingStep { Chapter = 2, Target = "settings", Path = "常用操作",
                     Title = "收藏这个词，也可以先暂停",
                     Description = "点下方按钮，或试试右边的快捷键。\n正式练习暂停时，会自动保存当前题和草稿。" },
                 new OnboardingStep { Chapter = 3, Target = "tab:自由练习", Path = "设置  /  自由练习",
                     Title = "准备好开始练习了",
-                    Description = "「自由练习」可选词书、单元和题型，此处仅供预览。\n点主页右上角的「设置」进行调整，改好后点「保存设置」。" }
+                    Description = "左边换书，右边勾单元。按住 Shift 点末项可跨书连选。\n这里仅供预览。到「设置 → 自由练习」调整并保存。" }
             };
         }
 

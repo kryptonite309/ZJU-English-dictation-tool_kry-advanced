@@ -32,7 +32,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Measure-Flow.ps1
 
 | 功能 | 入口 |
 | --- | --- |
-| 路径、首页、自由练习、题库读取 | `Main.cs`、`HomeDashboard.cs` |
+| 路径、首页、自由练习、题库读取 | `Main.cs`、`HomeDashboard.cs`、`FreePracticeRange.cs` |
 | 配色、题面、输入框、设置和教程 | `UiPalette.cs`、`Appearance.cs`、`QuestionControls.cs`、`SettingsControls.cs`、`StudySettingsForm.cs`、`OnboardingGuide.cs` |
 | 日常列表、复现、暂停和撤销 | `StudyStore.cs`、`StudyForms.cs` |
 | 单词归档、收藏夹、自由与专项练习 | `NotebookStore.cs`、`PracticeStore.cs`、`PracticeLaunch.cs` |
@@ -45,9 +45,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Measure-Flow.ps1
 
 每日撤销使用 `undoV2`，并保留旧客户端要求的非空数组类型 `undo`。旧版只会看到空数组，避免误把局部快照当成全部进度。撤销按题组和单词校验最近的学习状态，收藏归属独立保存。自由与专项练习分别写 `practice_state.json` 和 `drill_state.json`。学习日统计从原始作答计算，同词去重，撤销后重新核算。
 
+自由练习的范围保存在学习设置的 `freeRanges` 中。旧版缺少这个字段时，沿用 `freeBook`、`freeUnits` 与 `freeUnitsConfigured`。空数组表示主动清空。保存时仍写入一份单本词书的兼容范围。旧程序只能识别这一本，若在旧程序中保存设置，跨书选择可能需要重新勾选。暂停续练直接读取原题组和草稿。
+
 ## 回归与升级验证
 
-`tests/Run-Stability.ps1` 在全新临时目录中生成合成数据，覆盖历史版本、精度滚轮、暂停恢复、词组判定、离线统计、双练习切换、词库导入、保存中断、备份恢复、视频循环和资源回收。结束时输出 `result.json` 路径及正式程序 SHA-256。`-SkipVideo` 只用于缩短本地迭代，正式发布跑完整套。
+`tests/Run-Stability.ps1` 在全新临时目录中生成合成数据，覆盖历史版本、精度滚轮、暂停恢复、词组判定、离线统计、双练习切换、跨书范围与连选、词库导入、保存中断、备份恢复、视频循环和资源回收。结束时输出 `result.json` 路径及正式程序 SHA-256。`-SkipVideo` 只用于缩短本地迭代，正式发布跑完整套。
 
 在另一份空目录中解压已核验的 v1.4.3 或 v2.0.0 升级包，指定其中的程序路径即可运行往返测试。探针为每一步创建独立进程，只操作自动生成的测试词库。
 

@@ -38,6 +38,9 @@ namespace EnglishDictationTool
         public string freeFavoriteFolderId { get; set; }
         public bool freeUnitsConfigured { get; set; }
         public List<string> freeUnits { get; set; }
+        // Null indicates a single-book save from an older version. An empty
+        // list means the user explicitly cleared every book.
+        public List<FreeBookRange> freeRanges { get; set; }
         public string freeContentMode { get; set; }
         public bool freeShowFirstLetter { get; set; }
         public bool freeRetryOnWrong { get; set; }
@@ -936,8 +939,7 @@ namespace EnglishDictationTool
                     oldName, StringComparison.OrdinalIgnoreCase))) item.sourceBook = newName;
             if (string.Equals(state.settings.examBook, oldName, StringComparison.OrdinalIgnoreCase))
                 state.settings.examBook = newName;
-            if (string.Equals(state.settings.freeBook, oldName, StringComparison.OrdinalIgnoreCase))
-                state.settings.freeBook = newName;
+            FreeBookRange.Rename(state.settings, oldName, newName);
             if (state.settings.defaultBookCounts != null)
             {
                 KeyValuePair<string, int> prior = state.settings.defaultBookCounts.FirstOrDefault(x =>

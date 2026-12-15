@@ -412,7 +412,7 @@ namespace EnglishDictationTool
                 problemQuestionOrder, problemTaskOrder, out problemExample, out problemDictation, out problemSpelling));
             if (freePracticePanel == null || collectFreeSettings == null)
             {
-                freeQuestionOrder = QuestionOrderCombo(draft.freeQuestionOrder);
+                freeQuestionOrder = QuestionOrderCombo(draft.freeQuestionOrder, "范围内随机");
                 freeTaskOrder = TaskOrder(draft.freeTaskOrder);
                 modes.Add(Modes("自由练习", draft.freeExample, draft.freeDictation, draft.freeSpelling,
                     freeQuestionOrder, freeTaskOrder, out freeExample, out freeDictation, out freeSpelling));
@@ -482,10 +482,10 @@ namespace EnglishDictationTool
             return panel;
         }
 
-        private static ComboBox QuestionOrderCombo(string value)
+        private static ComboBox QuestionOrderCombo(string value, string randomLabel = "词书内随机")
         {
             ComboBox combo = new DarkComboBox { Width = 300 };
-            combo.Items.AddRange(new object[] { "顺序", "单元内随机", "词书内随机" });
+            combo.Items.AddRange(new object[] { "顺序", "单元内随机", randomLabel });
             combo.SelectedIndex = value == "unit_random" ? 1 : value == "book_random" ? 2 : 0;
             return combo;
         }
@@ -645,8 +645,7 @@ namespace EnglishDictationTool
                 }
                 if (string.Equals(draft.examBook, oldName, StringComparison.OrdinalIgnoreCase))
                     draft.examBook = newName;
-                if (string.Equals(draft.freeBook, oldName, StringComparison.OrdinalIgnoreCase))
-                    draft.freeBook = newName;
+                FreeBookRange.Rename(draft, oldName, newName);
                 if (quotas.ContainsKey(oldName))
                 {
                     quotas[newName] = quotas[oldName];

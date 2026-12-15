@@ -630,59 +630,61 @@ namespace EnglishDictationTool
 
         public List<WordEntry> LoadWordList(string book, IEnumerable<string> units)
         {
-            List<WordEntry> result = new List<WordEntry>();
-            foreach (string unit in units)
+            return MergeWordEntries(units.SelectMany(unit => ReadUnitRows(book, unit)));
+        }
+
+        // Read each selected CSV once. Free practice merges across all books
+        // only after recording the first unit in which each word appeared.
+        internal IEnumerable<WordEntry> ReadUnitRows(string book, string unit)
+        {
+            string file = Path.Combine(dataDirectory, book, unit + ".csv");
+            if (!File.Exists(file)) yield break;
+
+            string csv = ReadCsvText(file);
+            List<List<string>> rows = ParseCsv(csv);
+            if (rows.Count == 0) yield break;
+
+            Dictionary<string, int> headers = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < rows[0].Count; i++)
             {
-                string file = Path.Combine(dataDirectory, book, unit + ".csv");
-                if (!File.Exists(file)) continue;
-
-                string csv = ReadCsvText(file);
-                List<List<string>> rows = ParseCsv(csv);
-                if (rows.Count == 0) continue;
-
-                Dictionary<string, int> headers = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-                for (int i = 0; i < rows[0].Count; i++)
-                {
-                    headers[Sanitize(rows[0][i])] = i;
-                }
-
-                int englishIndex;
-                int chineseIndex;
-                int examplesIndex;
-                int partOfSpeechIndex;
-                if (!headers.TryGetValue("english", out englishIndex)
-                    || !headers.TryGetValue("chinese", out chineseIndex))
-                {
-                    continue;
-                }
-                bool hasExamples = headers.TryGetValue("examples", out examplesIndex);
-                bool hasPartOfSpeech = headers.TryGetValue("part_of_speech", out partOfSpeechIndex)
-                    || headers.TryGetValue("pos", out partOfSpeechIndex);
-
-                for (int rowIndex = 1; rowIndex < rows.Count; rowIndex++)
-                {
-                    List<string> row = rows[rowIndex];
-                    string english = Sanitize(GetCell(row, englishIndex));
-                    if (string.IsNullOrWhiteSpace(english)) continue;
-                    string chinese = Sanitize(GetCell(row, chineseIndex));
-                    string explicitPart = hasPartOfSpeech
-                        ? PartOfSpeech.Normalize(GetCell(row, partOfSpeechIndex)) : string.Empty;
-                    string mappedPart;
-                    defaultPartsOfSpeech.TryGetValue(Regex.Replace(english, @"\s+", " ").Trim(),
-                        out mappedPart);
-
-                    result.Add(new WordEntry
-                    {
-                        english = english,
-                        chinese = chinese,
-                        examples = hasExamples ? Sanitize(GetCell(row, examplesIndex)) : string.Empty,
-                        partOfSpeech = explicitPart.Length > 0
-                            ? (PartOfSpeech.IsPhrase(english) ? string.Empty : explicitPart)
-                            : PartOfSpeech.SelectForDefinition(english, chinese, mappedPart)
-                    });
-                }
+                headers[Sanitize(rows[0][i])] = i;
             }
-            return MergeWordEntries(result);
+
+            int englishIndex;
+            int chineseIndex;
+            int examplesIndex;
+            int partOfSpeechIndex;
+            if (!headers.TryGetValue("english", out englishIndex)
+                || !headers.TryGetValue("chinese", out chineseIndex))
+            {
+                yield break;
+            }
+            bool hasExamples = headers.TryGetValue("examples", out examplesIndex);
+            bool hasPartOfSpeech = headers.TryGetValue("part_of_speech", out partOfSpeechIndex)
+                || headers.TryGetValue("pos", out partOfSpeechIndex);
+
+            for (int rowIndex = 1; rowIndex < rows.Count; rowIndex++)
+            {
+                List<string> row = rows[rowIndex];
+                string english = Sanitize(GetCell(row, englishIndex));
+                if (string.IsNullOrWhiteSpace(english)) continue;
+                string chinese = Sanitize(GetCell(row, chineseIndex));
+                string explicitPart = hasPartOfSpeech
+                    ? PartOfSpeech.Normalize(GetCell(row, partOfSpeechIndex)) : string.Empty;
+                string mappedPart;
+                defaultPartsOfSpeech.TryGetValue(Regex.Replace(english, @"\s+", " ").Trim(),
+                    out mappedPart);
+
+                yield return new WordEntry
+                {
+                    english = english,
+                    chinese = chinese,
+                    examples = hasExamples ? Sanitize(GetCell(row, examplesIndex)) : string.Empty,
+                    partOfSpeech = explicitPart.Length > 0
+                        ? (PartOfSpeech.IsPhrase(english) ? string.Empty : explicitPart)
+                        : PartOfSpeech.SelectForDefinition(english, chinese, mappedPart)
+                };
+            }
         }
 
         public static string WordKey(WordEntry word)
@@ -698,8 +700,8 @@ namespace EnglishDictationTool
                 StringComparer.OrdinalIgnoreCase);
             foreach (WordEntry source in words ?? Enumerable.Empty<WordEntry>())
             {
-                if (source == null || WordKey(source).Length == 0) continue;
                 string key = WordKey(source);
+                if (key.Length == 0) continue;
                 WordEntry target;
                 if (!byEnglish.TryGetValue(key, out target))
                 {
@@ -988,23 +990,52 @@ namespace EnglishDictationTool
             string orderMode, bool example, bool dictation, bool spelling,
             IEnumerable<string> taskOrder, bool showFirstLetter, bool retryOnWrong)
         {
-            List<WordEntry> deck = new List<WordEntry>();
-            if (orderMode == "unit_random")
+            StartRange(new[] { new FreeBookRange { book = book, units = units } },
+                filterMode, orderMode, example, dictation, spelling, taskOrder, showFirstLetter, retryOnWrong);
+        }
+
+        public void StartRange(IEnumerable<FreeBookRange> ranges, string filterMode, string orderMode,
+            bool example, bool dictation, bool spelling, IEnumerable<string> taskOrder,
+            bool showFirstLetter, bool retryOnWrong)
+        {
+            var firstUnit = orderMode == "unit_random" ? new Dictionary<string, int>() : null;
+            var words = DataLoader.MergeWordEntries(ReadRange(ranges, firstUnit));
+            var deck = Filter(words, filterMode);
+            if (firstUnit != null)
             {
-                foreach (string unit in units)
+                // GroupBy preserves first appearance, so identical unit names
+                // in separate books never share a shuffle group.
+                var shuffled = new List<WordEntry>(deck.Count);
+                foreach (var entries in deck.GroupBy(word => firstUnit[DataLoader.WordKey(word)]))
                 {
-                    List<WordEntry> group = Filter(loader.LoadWordList(book, new[] { unit }), filterMode);
+                    var group = entries.ToList();
                     Shuffle(group);
-                    foreach (WordEntry word in group)
-                        if (!deck.Any(x => DataLoader.WordKey(x) == DataLoader.WordKey(word))) deck.Add(word);
+                    shuffled.AddRange(group);
                 }
+                deck = shuffled;
             }
-            else
-            {
-                deck = Filter(loader.LoadWordList(book, units), filterMode);
-                if (orderMode == "book_random" || orderMode == "random") Shuffle(deck);
-            }
+            else if (orderMode == "book_random" || orderMode == "random") Shuffle(deck);
             StartDeck(deck, example, dictation, spelling, taskOrder, showFirstLetter, retryOnWrong, false);
+        }
+
+        private IEnumerable<WordEntry> ReadRange(IEnumerable<FreeBookRange> ranges,
+            Dictionary<string, int> firstUnit)
+        {
+            int group = 0;
+            foreach (var range in ranges)
+                foreach (string unit in range.units)
+                {
+                    foreach (var row in loader.ReadUnitRows(range.book, unit))
+                    {
+                        if (firstUnit != null)
+                        {
+                            string key = DataLoader.WordKey(row);
+                            if (!firstUnit.ContainsKey(key)) firstUnit.Add(key, group);
+                        }
+                        yield return row;
+                    }
+                    group++;
+                }
         }
 
         public void StartFavorites(string filterMode, string orderMode, bool example,
@@ -1430,7 +1461,8 @@ namespace EnglishDictationTool
             Rectangle textRect = new Rectangle(e.Bounds.Left + 27, e.Bounds.Top,
                 e.Bounds.Width - 30, e.Bounds.Height);
             TextRenderer.DrawText(e.Graphics, GetItemText(Items[e.Index]), Font,
-                textRect, Theme.Text, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+                textRect, Theme.Text, TextFormatFlags.Left | TextFormatFlags.VerticalCenter
+                    | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
             e.DrawFocusRectangle();
         }
     }
@@ -1546,11 +1578,8 @@ namespace EnglishDictationTool
         private StyledCanvas logArea;
         private TextBox inputLine;
         private AnswerBar freeAnswerBar;
-        private DarkComboBox bookCombo;
-        private CheckedListBox unitList;
         private DarkComboBox freeSource;
         private DarkComboBox freeFavoriteFolder;
-        private Button unitToggleButton;
         private RadioButton contentAll;
         private RadioButton contentWords;
         private RadioButton contentPhrases;
@@ -1879,30 +1908,7 @@ namespace EnglishDictationTool
             };
             selectionColumn.Controls.Add(manageFavorites);
 
-            Label sourceBook = MakeLabel("词书");
-            selectionColumn.Controls.Add(sourceBook);
-            bookCombo = new DarkComboBox();
-            bookCombo.Width = 340;
-            bookCombo.SelectedIndexChanged += delegate { PopulateUnits(); };
-            selectionColumn.Controls.Add(bookCombo);
-
-            Label sourceUnits = MakeLabel("单元");
-            selectionColumn.Controls.Add(sourceUnits);
-            unitList = new DarkCheckedListBox();
-            unitList.Width = 340;
-            unitList.Height = 133;
-            unitList.CheckOnClick = true;
-            unitList.IntegralHeight = false;
-            selectionColumn.Controls.Add(unitList);
-            unitToggleButton = MakeButton("全部取消");
-            unitToggleButton.Width = 340;
-            unitToggleButton.Click += delegate { ToggleAllFreeUnits(); };
-            unitList.ItemCheck += delegate
-            {
-                if (IsHandleCreated) BeginInvoke((Action)UpdateUnitToggleText);
-            };
-            selectionColumn.Controls.Add(unitToggleButton);
-            unitOptions = new Control[] { sourceBook, sourceUnits, bookCombo, unitList, unitToggleButton };
+            selectionColumn.Controls.Add(BuildFreeRangePanel());
             favoriteOptions = new Control[] { freeFavoriteFolder, manageFavorites };
             UpdateFreeSourceControls();
 
@@ -1916,7 +1922,7 @@ namespace EnglishDictationTool
 
             orderSequential = MakeRadio("顺序", study.Settings.freeQuestionOrder == "sequential");
             orderUnitRandom = MakeRadio("单元内随机", study.Settings.freeQuestionOrder == "unit_random");
-            orderRandom = MakeRadio("词书内随机", study.Settings.freeQuestionOrder == "book_random");
+            orderRandom = MakeRadio("范围内随机", study.Settings.freeQuestionOrder == "book_random");
             answerColumn.Controls.Add(MakeRadioGroup("出题顺序", orderSequential,
                 orderUnitRandom, orderRandom));
 
@@ -2225,27 +2231,6 @@ namespace EnglishDictationTool
                 && freeHistoryIndex < 0 && inputLine.CanFocus) inputLine.Focus();
         }
 
-        // Book imports and renames are immediate. Preserve unsaved changes
-        // including an explicitly empty selection across a catalog refresh.
-        private void RefreshPracticeBooks(string oldName, string newName)
-        {
-            string current = bookCombo.Text;
-            string desired = string.Equals(oldName, current, StringComparison.OrdinalIgnoreCase) ? newName : current;
-            var selected = new HashSet<string>(unitList.CheckedItems.Cast<string>(), StringComparer.OrdinalIgnoreCase);
-            var previous = new HashSet<string>(unitList.Items.Cast<string>(), StringComparer.OrdinalIgnoreCase);
-            PopulateBooks();
-            int index = string.IsNullOrEmpty(desired) ? -1 : bookCombo.FindStringExact(desired);
-            if (index < 0) return;
-            bookCombo.SelectedIndex = index;
-            for (int i = 0; i < unitList.Items.Count; ++i)
-            {
-                string unit = (string)unitList.Items[i];
-                unitList.SetItemChecked(i, selected.Contains(unit) || (!previous.Contains(unit)
-                    && previous.Count > 0 && previous.Count == selected.Count));
-            }
-            UpdateUnitToggleText();
-        }
-
         private AppearanceSettings appliedAppearance;
 
         private void RefreshAfterSettings()
@@ -2301,14 +2286,11 @@ namespace EnglishDictationTool
 
         private void CollectFreeSettingsControls(StudySettings target, bool includePracticeChoices)
         {
-            if (target == null || bookCombo == null || unitList == null) return;
-            target.freeBook = bookCombo.Text ?? string.Empty;
+            if (target == null || bookList == null) return;
+            SaveFreeRange(target);
             target.freeSource = freeSource.SelectedIndex == 1 ? "favorites" : "units";
             FavoriteFolder favoriteFolder = freeFavoriteFolder.SelectedItem as FavoriteFolder;
             target.freeFavoriteFolderId = favoriteFolder == null ? string.Empty : favoriteFolder.id;
-            target.freeUnitsConfigured = true;
-            target.freeUnits = unitList.CheckedItems.Cast<object>()
-                .Select(item => item.ToString()).ToList();
             target.freeContentMode = contentWords.Checked ? "words_only"
                 : contentPhrases.Checked ? "phrases_only" : "all";
             target.freeShowFirstLetter = showFirstLetter.Checked;
@@ -2651,9 +2633,9 @@ namespace EnglishDictationTool
                 case "free":
                     eyebrow = "04  FREE PRACTICE";
                     title = "自由练习";
-                    description = "自行选择词书、单元、顺序和题型。";
+                    description = "可跨词书勾选单元，自选顺序和题型。";
                     status = active ? (regularPractice.Current.paused ? "已暂停，回来后可以继续" : "自由练习进行中")
-                        : "在设置中选择练习范围和题型";
+                        : (study.Settings.freeSource == "favorites" ? "练习来源  ·  收藏夹" : FreeRangeSummary());
                     action = active ? "打开并继续自由练习" : "打开自由练习窗口";
                     break;
                 default:
@@ -2685,37 +2667,6 @@ namespace EnglishDictationTool
             else StartDailyNew();
         }
 
-        private void PopulateBooks()
-        {
-            List<string> books = loader.GetAvailableBooks();
-            bookCombo.Items.Clear();
-            bookCombo.Items.AddRange(books.Cast<object>().ToArray());
-            if (bookCombo.Items.Count > 0)
-            {
-                int saved = books.FindIndex(x => string.Equals(x, study.Settings.freeBook,
-                    StringComparison.OrdinalIgnoreCase));
-                bookCombo.SelectedIndex = saved >= 0 ? saved : 0;
-            }
-            else ShowDarkDialog("警告", "在 data 目录中未找到任何包含 CSV 的词书。", false);
-        }
-
-        private void PopulateUnits()
-        {
-            unitList.Items.Clear();
-            bool useSaved = string.Equals(bookCombo.Text, study.Settings.freeBook,
-                StringComparison.OrdinalIgnoreCase)
-                && study.Settings.freeUnits != null && study.Settings.freeUnitsConfigured;
-            int selected = 0;
-            foreach (string unit in loader.GetUnitsForBook(bookCombo.Text))
-            {
-                bool isChecked = !useSaved || study.Settings.freeUnits.Any(x =>
-                    string.Equals(x, unit, StringComparison.OrdinalIgnoreCase));
-                unitList.Items.Add(unit, isChecked);
-                if (isChecked) selected++;
-            }
-            UpdateUnitToggleText();
-        }
-
         private void UpdateFreeSourceControls()
         {
             bool byUnits = freeSource == null || freeSource.SelectedIndex != 1;
@@ -2743,21 +2694,6 @@ namespace EnglishDictationTool
                 freeFavoriteFolder.SelectedIndex = index < 0 ? 0 : index;
             }
             finally { freeFavoriteFolder.EndUpdate(); }
-        }
-
-        private void UpdateUnitToggleText()
-        {
-            if (unitToggleButton != null) unitToggleButton.Text = unitList.Items.Count > 0
-                && unitList.CheckedItems.Count == unitList.Items.Count ? "全部取消" : "一键全选";
-        }
-
-        private void ToggleAllFreeUnits()
-        {
-            bool select = unitList.CheckedItems.Count != unitList.Items.Count;
-            unitList.BeginUpdate();
-            try { for (int index = 0; index < unitList.Items.Count; index++) unitList.SetItemChecked(index, select); }
-            finally { unitList.EndUpdate(); }
-            UpdateUnitToggleText();
         }
 
         private Dictionary<string, string> LoadKeybindings()
@@ -2805,12 +2741,10 @@ namespace EnglishDictationTool
                     return;
                 }
             }
-            List<string> selectedUnits = unitList.CheckedItems.Cast<object>()
-                .Select(item => item.ToString()).ToList();
             bool favorites = freeSource.SelectedIndex == 1;
-            if (!favorites && selectedUnits.Count == 0)
+            if (!favorites && !freeBooks.Any(book => book.Selected.Count > 0))
             {
-                ShowDarkDialog("提示", "请至少选择一个单元！", false);
+                ShowDarkDialog("提示", "请在「练习设置」中勾选至少一个单元，可以跨词书选择。", false);
                 return;
             }
             if (!questionExample.Checked && !questionDictation.Checked && !questionWord.Checked)
@@ -2833,7 +2767,7 @@ namespace EnglishDictationTool
                     study.Settings.freeTaskOrder, showFirstLetter.Checked, retryOnWrong.Checked,
                     study.Settings.freeFavoriteFolderId);
             else
-                engine.StartGame(bookCombo.Text, selectedUnits, filterMode, orderMode,
+                engine.StartRange(study.Settings.freeRanges, filterMode, orderMode,
                     questionExample.Checked, questionDictation.Checked && !freeDictationTemporarilyDisabled,
                     questionWord.Checked,
                     study.Settings.freeTaskOrder, showFirstLetter.Checked, retryOnWrong.Checked);
@@ -3696,6 +3630,7 @@ namespace EnglishDictationTool
             string help = "大英默写器   " + UpdateService.DisplayVersion + "\n\n"
                 + "开始练习\n"
                 + "• 滚轮或上下键选择模块，按 Enter 进入。每种日常练习独立保存，可跨天继续。\n"
+                + "• 在「设置 → 自由练习」中跨书勾选，按住 Shift 点末项可连选。新范围从下一轮生效。\n"
                 + "• 输入答案后按 Enter。例句留空时按 " + ShortcutText((Keys)keys.exampleHintKey) + " 可分步看提示，有内容则直接提交。\n"
                 + "• 词组默认接受斜线变体、可选括号和代词，例如 dive into / in 可答 dive in。例句要用句中词形。\n"
                 + "• 设置中的“答题与归档”可以关闭词组宽松判定，也可添加手动答案。\n\n"

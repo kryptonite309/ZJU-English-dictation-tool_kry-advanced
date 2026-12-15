@@ -77,7 +77,7 @@ namespace EnglishDictationTool
             freePracticeWindow.SetModule("free");
             freeProgress.ResetFeedback(ledger.Snapshot(DateTime.Now));
             logArea.ClearContent();
-            AppendToLog("点击开始自由练习，可在练习设置中选择词书和题型。", "normal");
+            AppendToLog("在「练习设置」中可跨书勾选单元。选好题型后，点击「开始自由练习」。", "normal");
             RestoreFreePracticeIfNeeded();
             UpdateFreeHistoryButtons();
             UpdateFreeFavoriteButton();

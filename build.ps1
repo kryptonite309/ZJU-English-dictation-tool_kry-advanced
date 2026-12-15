@@ -50,6 +50,7 @@ if ($StabilityTests) {
         "$sourceDirectory\V134Tests.cs",
         "$sourceDirectory\tests\StabilityTests.cs",
         "$sourceDirectory\tests\FlowTests.cs",
+        "$sourceDirectory\tests\FreePracticeRangeTests.cs",
         "$sourceDirectory\tests\SpellingCoachTests.cs",
         "$sourceDirectory\tests\SmartReviewTests.cs",
         "$sourceDirectory\tests\WordbookStudioTests.cs",
@@ -103,6 +104,7 @@ if ($IsolatedPreview) {
     "$sourceDirectory\ProgressReview.cs" `
     "$sourceDirectory\LearningCenter.cs" `
     "$sourceDirectory\PracticeLaunch.cs" `
+    "$sourceDirectory\FreePracticeRange.cs" `
     "$sourceDirectory\SpellingCoach.cs" `
     "$sourceDirectory\SmartReview.cs" `
     "$sourceDirectory\WordbookStudio.cs" `
