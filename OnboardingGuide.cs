@@ -842,7 +842,7 @@ namespace EnglishDictationTool
 
         private void ShowMistake()
         {
-            status.ForeColor = GuideColors.Warning;
+            status.ForeColor = Theme.AnswerColor(false);
             status.Text = Example ? "这里应填 apples。two 后用复数，再试一次。正式新学会稍后复现错题。" :
                 options.strictPhrases ? "严格判定需要完整词条。请再输入 dive into / in。" :
                 "试试 dive in，或写成 dive into。斜线两侧共用的 dive 不能省略。";
@@ -852,14 +852,15 @@ namespace EnglishDictationTool
         private void Success()
         {
             edit.ReadOnly = true;
-            edit.ForeColor = GuideColors.Accent;
+            edit.ForeColor = Theme.AnswerColor(true);
             hint.Enabled = false;
-            status.ForeColor = GuideColors.Accent;
+            status.ForeColor = Theme.AnswerColor(true);
             bool corrected = Example ? demo.WrongExample : demo.WrongPhrase;
             status.Text = (corrected ? "订正成功！" : "答对了！") + (Example ?
                 "句子里是 apples，填空时要保留实际词形。" :
-                options.freeRetryOnWrong ? "自由练习已开启答错后重试当前词。" :
-                "自由练习已关闭答错后重试，本次演示仍可重复尝试。");
+                !options.freeRetryOnWrong ? "自由练习已选「不再重练」，答错后仍可查看正确答案。" :
+                options.freeRetryAtEnd ? "自由练习会把错题放到列表末尾，再错就再排一次。" :
+                "自由练习当前会立即重练。可在「答错后」选「列表末尾重练」。");
             next.Text = Example ? "试试词组" : "练习快捷键";
         }
 

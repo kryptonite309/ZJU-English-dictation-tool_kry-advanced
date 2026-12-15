@@ -44,6 +44,8 @@ namespace EnglishDictationTool
         public string freeContentMode { get; set; }
         public bool freeShowFirstLetter { get; set; }
         public bool freeRetryOnWrong { get; set; }
+        // Missing in old saves, so enabled retries continue to be immediate.
+        public bool freeRetryAtEnd { get; set; }
         public bool problemFreeExample { get; set; }
         public bool problemFreeDictation { get; set; }
         public bool problemFreeSpelling { get; set; }

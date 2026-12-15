@@ -25,6 +25,13 @@ namespace EnglishDictationTool
         public static Color MutedText { get { return UiPalette.Current.Muted; } }
         public static readonly Color Error = Color.FromArgb(255, 82, 82);
         public static readonly Color Correct = Color.FromArgb(70, 210, 105);
+        // Answer meaning stays stable when the user changes the UI accent.
+        internal static Color AnswerColor(bool correct, bool light = false)
+        {
+            if (light) return correct ? Color.FromArgb(6, 105, 58) : Color.FromArgb(174, 27, 54);
+            return correct ? Color.FromArgb(100, 231, 159) : Color.FromArgb(255, 128, 137);
+        }
+
         public static readonly Font UiFont = new Font("Segoe UI", 10.0f, FontStyle.Regular);
         public static readonly Font LogFont = new Font("Segoe UI", 12.0f, FontStyle.Regular);
 
@@ -962,7 +969,7 @@ namespace EnglishDictationTool
         public string QuestionMode { get; set; }
         public Func<WordEntry, string, string, IEnumerable<string>, bool> AnswerValidator { get; set; }
         public bool ShowFirstLetter { get; set; }
-        public bool RetryOnWrong { get; private set; }
+        public bool RetryOnWrong { get; internal set; }
         public bool IsReviewMode { get; private set; }
         public bool IsFavoriteMode { get; private set; }
         public List<WordEntry> WrongWords { get { return notebooks.GetWords(Notebooks.Wrong); } }
@@ -1311,6 +1318,23 @@ namespace EnglishDictationTool
             GetNextQuestion();
         }
 
+        // Reorder a single task, never the other questions of this word.
+        // The caller updates the attempt and undo indices in the same save.
+        internal void MoveTask(int from, int to)
+        {
+            if (from == to) return;
+            MoveItem(CurrentDeck, from, to);
+            MoveItem(modeDeck, from, to);
+            MoveItem(exampleDeck, from, to);
+        }
+
+        private static void MoveItem<T>(List<T> items, int from, int to)
+        {
+            T item = items[from];
+            items.RemoveAt(from);
+            items.Insert(to, item);
+        }
+
         public int RequeueAfterCurrent(int from)
         {
             if (from < 0 || from >= CurrentIndex || CurrentIndex >= CurrentDeck.Count)
@@ -1590,7 +1614,7 @@ namespace EnglishDictationTool
         private CheckBox questionExample;
         private CheckBox questionDictation;
         private CheckBox showFirstLetter;
-        private CheckBox retryOnWrong;
+        private DarkComboBox freeRetryChoice;
         private Button reviewButton;
         private string[] folderLabels;
         private Control[] unitOptions, favoriteOptions;
@@ -1934,9 +1958,7 @@ namespace EnglishDictationTool
 
             showFirstLetter = MakeCheckBox("普通拼写直接显示首字母",
                 study.Settings.freeShowFirstLetter);
-            retryOnWrong = MakeCheckBox("答错后重试当前词",
-                study.Settings.freeRetryOnWrong);
-            answerColumn.Controls.Add(MakeCheckGroup("答题选项", showFirstLetter, retryOnWrong));
+            answerColumn.Controls.Add(BuildFreeAnswerOptions());
 
             freeStartButton = MakeButton("开始自由练习");
             ((ModernButton)freeStartButton).Primary = true;
@@ -2246,6 +2268,7 @@ namespace EnglishDictationTool
             }
             PopulateBooks();
             ApplyFreeSettingsControls();
+            if (UsesFreeRetrySettings) engine.RetryOnWrong = study.Settings.freeRetryOnWrong;
             if (freePronouncer != null) freePronouncer.Dispose();
             freePronunciationSettings = new PronunciationStore(projectRoot).Settings;
             freePronouncer = new WordPronouncer(freePronunciationSettings);
@@ -2278,7 +2301,7 @@ namespace EnglishDictationTool
             contentWords.Checked = study.Settings.freeContentMode == "words_only";
             contentPhrases.Checked = study.Settings.freeContentMode == "phrases_only";
             showFirstLetter.Checked = study.Settings.freeShowFirstLetter;
-            retryOnWrong.Checked = study.Settings.freeRetryOnWrong;
+            SelectRetryChoice();
             freeSource.SelectedIndex = study.Settings.freeSource == "favorites" ? 1 : 0;
             RefreshFavoriteFolderChoices(true);
             UpdateFreeSourceControls();
@@ -2294,7 +2317,8 @@ namespace EnglishDictationTool
             target.freeContentMode = contentWords.Checked ? "words_only"
                 : contentPhrases.Checked ? "phrases_only" : "all";
             target.freeShowFirstLetter = showFirstLetter.Checked;
-            target.freeRetryOnWrong = retryOnWrong.Checked;
+            target.freeRetryOnWrong = freeRetryChoice.SelectedIndex != 2;
+            target.freeRetryAtEnd = freeRetryChoice.SelectedIndex == 1;
             if (!includePracticeChoices) return;
             target.freeExample = questionExample.Checked;
             target.freeDictation = questionDictation.Checked;
@@ -2467,8 +2491,8 @@ namespace EnglishDictationTool
         {
             if (freeSummary != null || freePaused) return;
             if (freeHistoryIndex >= 0 || practice.Current == null) return;
-            bool atEnd = awaitingFreeSummary && !practice.Current.active && currentWord == null
-                && engine.CurrentIndex == engine.CurrentDeck.Count;
+            bool atEnd = !practice.Current.active && engine.CurrentIndex == engine.CurrentDeck.Count
+                && ((awaitingFreeSummary && currentWord == null) || freeFeedback != null);
             if (!practice.Current.active && !atEnd) return;
             WordEntry word = null;
             ProgressFiles.Run(projectRoot, delegate
@@ -2544,6 +2568,37 @@ namespace EnglishDictationTool
             label.ForeColor = Theme.Text;
             label.BackColor = Theme.Background;
             return label;
+        }
+
+        private GroupBox BuildFreeAnswerOptions()
+        {
+            var caption = MakeLabel("答错后");
+            caption.TextAlign = ContentAlignment.MiddleLeft;
+            caption.AutoSize = false;
+            freeRetryChoice = new DarkComboBox { AccessibleName = "答错后如何重练" };
+            freeRetryChoice.Items.AddRange(new object[] { "立即重练", "列表末尾重练", "不再重练" });
+            SelectRetryChoice();
+            var box = MakeChoices("答题选项", showFirstLetter);
+            box.Controls.Add(caption);
+            box.Controls.Add(freeRetryChoice);
+            int y = 37 + Math.Max(31, Theme.UiFont.Height + 10);
+            int label = TextRenderer.MeasureText(caption.Text, Theme.UiFont).Width + 8;
+            box.Height = y + freeRetryChoice.Height + 14;
+            box.Layout += delegate
+            {
+                int height = freeRetryChoice.Height;
+                caption.SetBounds(15, y, label, height);
+                freeRetryChoice.SetBounds(15 + label, y, Math.Max(80, box.Width - label - 32), height);
+            };
+            freeFavoriteTip.SetToolTip(freeRetryChoice,
+                "保存后从下一次作答生效。选列表末尾重练时，原题会移到队尾，再错就再次排到队尾。");
+            return box;
+        }
+
+        private void SelectRetryChoice()
+        {
+            freeRetryChoice.SelectedIndex = !study.Settings.freeRetryOnWrong ? 2
+                : study.Settings.freeRetryAtEnd ? 1 : 0;
         }
 
         private static RadioButton MakeRadio(string text, bool isChecked)
@@ -2764,13 +2819,13 @@ namespace EnglishDictationTool
             if (favorites)
                 engine.StartFavorites(filterMode, orderMode, questionExample.Checked,
                     questionDictation.Checked && !freeDictationTemporarilyDisabled, questionWord.Checked,
-                    study.Settings.freeTaskOrder, showFirstLetter.Checked, retryOnWrong.Checked,
+                    study.Settings.freeTaskOrder, showFirstLetter.Checked, study.Settings.freeRetryOnWrong,
                     study.Settings.freeFavoriteFolderId);
             else
                 engine.StartRange(study.Settings.freeRanges, filterMode, orderMode,
                     questionExample.Checked, questionDictation.Checked && !freeDictationTemporarilyDisabled,
                     questionWord.Checked,
-                    study.Settings.freeTaskOrder, showFirstLetter.Checked, retryOnWrong.Checked);
+                    study.Settings.freeTaskOrder, showFirstLetter.Checked, study.Settings.freeRetryOnWrong);
 
             if (engine.CurrentDeck.Count == 0)
             {
@@ -3050,6 +3105,16 @@ namespace EnglishDictationTool
             return study.IsCorrect(currentWord, text, engine.QuestionMode, question == null ? null : question.answers);
         }
 
+        private bool UsesFreeRetrySettings
+        {
+            get
+            {
+                var session = practice.Current;
+                return practice == regularPractice && session != null && session.active
+                    && (string.IsNullOrEmpty(session.kind) || session.kind == "free" || session.kind == "favorites");
+            }
+        }
+
         private void RecordFreeAnswer(string userInput)
         {
             if (freeLearningTimer != null) freeLearningTimer.Checkpoint();
@@ -3082,7 +3147,12 @@ namespace EnglishDictationTool
                 notebooks.RecordProblemReviewActivity(answeredWord, outcome.Correct,
                     outcome.Correct && ProblemFreeWordCompleted(answeredWord, answeredIndex),
                     answeredAt);
-            if (!outcome.Correct && (engine.RetryOnWrong || engine.GetNextQuestion() == null))
+            bool deferred = !outcome.Correct && UsesFreeRetrySettings && engine.RetryOnWrong
+                && study.Settings.freeRetryAtEnd;
+            if (deferred)
+                practice.DeferWrongAnswer(engine, answeredIndex);
+            else if (!outcome.Correct && (engine.RetryOnWrong
+                || (!UsesFreeRetrySettings && engine.GetNextQuestion() == null)))
                 engine.CurrentIndex = answeredIndex;
             freeFeedback = answeredFeedback;
             practice.SavePosition(engine, string.Empty, 0, false, false);
@@ -3104,7 +3174,8 @@ namespace EnglishDictationTool
             }
             ShowFreeFeedback();
             UpdateFreeProgress();
-            if (!outcome.Correct) ReplayFreeWord();
+            if (deferred) freePronouncer.Stop();
+            else ReplayFreeWord();
         }
 
         private bool ProblemFreeWordCompleted(WordEntry word, int currentTaskIndex)
@@ -3276,8 +3347,12 @@ namespace EnglishDictationTool
             PracticeAttempt previous = practice.CurrentAttempts().LastOrDefault();
             bool retry = !atEnd && !freeFeedback.correct && previous != null
                 && previous.taskIndex == engine.CurrentIndex;
+            bool deferred = !atEnd && !freeFeedback.correct && previous != null
+                && previous.taskIndex > engine.CurrentIndex;
             freeNextButton.Text = atEnd ? "查看结算" : retry ? "再试一次" : "下一题";
-            freeAnswerBar.Resting(atEnd ? "查看本轮结算" : retry ? "再试一次" : "继续下一题", "Enter");
+            freeAnswerBar.Resting(atEnd ? "查看本轮结算" : retry ? "再试一次"
+                : deferred ? "原题已排到列表末尾，继续下一题" : "继续下一题", "Enter");
+            if (atEnd) freePauseButton.Visible = false;
             freeEndButton.Enabled = practice.Current != null && practice.Current.active;
             freeNextButton.Focus();
             UpdateFreeFavoriteButton(); UpdateFreeHistoryButtons();
@@ -3394,7 +3469,12 @@ namespace EnglishDictationTool
             }
 
             int[] progress = engine.GetProgress();
-            string counter = progress[0] + " / " + progress[1];
+            int pending = practice.PendingRetries(engine.CurrentIndex);
+            string counter = Math.Min(progress[0] + pending, progress[1]) + " / " + progress[1];
+            if (pending > 0)
+                counter = practice.HasAttempt(engine.CurrentIndex)
+                    ? "错题重练  ·  本轮剩余 " + (progress[1] - engine.CurrentIndex) + " 题"
+                    : counter + "  ·  待重练 " + pending + " 题";
             if (engine.QuestionMode == "example")
             {
                 ExampleQuestion example = engine.GetExampleQuestion();
@@ -3448,6 +3528,7 @@ namespace EnglishDictationTool
                 return;
             }
             practice.Resume(engine);
+            if (UsesFreeRetrySettings) engine.RetryOnWrong = study.Settings.freeRetryOnWrong;
             freePracticeWindow.SetModule(session.kind);
             freeFeedback = session.feedback;
             freeEndButton.Enabled = true;
@@ -3642,6 +3723,7 @@ namespace EnglishDictationTool
                 + "• " + ShortcutText((Keys)keys.pauseKey) + " 暂停或继续，" + ShortcutText((Keys)keys.undoKey)
                 + " 撤销，" + ShortcutText((Keys)keys.favoriteKey) + " 收藏，"
                 + ShortcutText((Keys)keys.previousPageKey) + " / " + ShortcutText((Keys)keys.nextPageKey) + " 回看和返回。\n"
+                + "• 设置 → 自由练习 → 答错后，可选立即重练、列表末尾重练或不再重练。保存后从下次作答生效。\n"
                 + "• 自由练习中输入 /skip 跳过，/master 标记已掌握，/review 进入错题自由模式。\n"
                 + "• /clear 清空画面，/clc 经确认并备份后清空错题本。\n"
                 + "• 手动结束新学时，未完成词回到候选范围，已提交的答案仍保留。\n"

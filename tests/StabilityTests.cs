@@ -57,7 +57,8 @@ namespace EnglishDictationTool
                         "book,书,Read a [[book]].,n.\r\n", new UTF8Encoding(false));
                     var p = new PronunciationStore(root);
                     p.Settings.enabled = false; p.Save(p.Settings);
-                    if (args.Contains("flow")) Flow();
+                    if (args.Contains("retry")) FreeRetries();
+                    else if (args.Contains("flow")) Flow();
                     else if (args.Contains("palettes")) PalettePreviews();
                     else if (args.Contains("archives")) Archives();
                     else if (args.Contains("preview")) Preview();
@@ -660,8 +661,16 @@ namespace EnglishDictationTool
                 foreach (string answer in new[] { "formulating","formulate","apple","apple","pear","pear","book" })
                     Answer(form, answer);
                 Answer(form,"bad");
+                Check(!practice.Current.active && practice.Current.feedback != null && engine.CurrentIndex == 8
+                    && Field<Button>(form, "freeNextButton").Text == "查看结算",
+                    "disabled retries show the last mistake without forcing another attempt");
+                Call(form, "UndoStudy");
+                Check(practice.Current.active && engine.CurrentIndex == 7 && practice.Current.feedback == null
+                    && engine.GetNextQuestion().english == "book", "undo at final correction with retries disabled");
+                engine.RetryOnWrong = true;
+                Answer(form, "bad");
                 Check(practice.Current.active && practice.Current.feedback != null && engine.CurrentIndex == 7,
-                    "wrong last answer shows feedback before retry even when regular retries are off");
+                    "immediate retry also applies to the last question");
                 Call(form, "ContinueFreeFeedback"); Answer(form,"book");
                 string id = practice.Current.id;
                 Check(!practice.Current.active && practice.Completed.Count(x=>x.id==id)==1,

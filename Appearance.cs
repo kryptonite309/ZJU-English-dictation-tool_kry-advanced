@@ -430,6 +430,7 @@ namespace EnglishDictationTool
         private Size measuredSize;
         private string topic, position;
         private bool correctionTopic;
+        private bool? answerResult;
         private static readonly AppearanceSettings Original = AppearanceSettings.Defaults();
         internal int LayoutPasses { get; private set; }
         internal bool Moving { get { return pendingMotion || transition.Enabled; } }
@@ -476,7 +477,14 @@ namespace EnglishDictationTool
             topic = caption;
             position = counter;
             correctionTopic = correction;
+            answerResult = null;
             RequestLayout();
+        }
+
+        public void ResultTopic(string caption, string counter, bool correct)
+        {
+            Topic(caption, counter);
+            answerResult = correct;
         }
 
         // Animate only the new prompt. Never retain an image of the old answer.
@@ -541,6 +549,7 @@ namespace EnglishDictationTool
             blocks.Clear();
             runs.Clear();
             topic = position = null;
+            answerResult = null;
             resetScroll = true;
             scrollToBottomRequested = false;
             RequestLayout();
@@ -681,6 +690,11 @@ namespace EnglishDictationTool
         {
             base.OnPaint(e);
             Graphics g = e.Graphics;
+            // Keep status colors legible on bright video frames. The saved
+            // wallpaper and the regular question's shade are left untouched.
+            if (answerResult.HasValue && (video != null || backgroundImage != null))
+                using (var veil = new SolidBrush(Color.FromArgb(98, 0, 0, 0)))
+                    g.FillRectangle(veil, ClientRectangle);
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             EnsureLayout(g);
             if (pendingMotion)
@@ -717,18 +731,21 @@ namespace EnglishDictationTool
             }
         }
 
+        private bool LightBackground()
+        {
+            BackgroundAppearance bg;
+            return video == null && backgroundImage == null && appearance != null && !appearance.HideWallpapers
+                && backgroundKey != null && appearance.Settings.backgrounds.TryGetValue(backgroundKey, out bg)
+                && Color.FromArgb(bg.color).GetBrightness() > .57f;
+        }
+
         private void DrawTopic(Graphics g, float offset)
         {
+            bool light = LightBackground();
             Color topicColor = correctionTopic ? UiPalette.Current.Warning : UiPalette.Current.Accent;
-            Color secondary = UiPalette.Current.Muted;
-            BackgroundAppearance bg;
-            if (video == null && backgroundImage == null && appearance != null && !appearance.HideWallpapers && backgroundKey != null
-                && appearance.Settings.backgrounds.TryGetValue(backgroundKey, out bg)
-                && Color.FromArgb(bg.color).GetBrightness() > .57f)
-            {
-                topicColor = ModernUI.Blend(topicColor, Color.Black, .72f);
-                secondary = Color.FromArgb(55, 55, 55);
-            }
+            Color secondary = light ? Color.FromArgb(55, 55, 55) : UiPalette.Current.Muted;
+            if (answerResult.HasValue) topicColor = Theme.AnswerColor(answerResult.Value, light);
+            else if (light) topicColor = ModernUI.Blend(topicColor, Color.Black, .72f);
             int x = (int)margin, y = (int)(inset + offset), h = (int)Math.Ceiling(topicHeight);
             int available = (int)textWidth;
             int w = Math.Min(available, TextRenderer.MeasureText(g, topic, topicFont).Width + 32);
@@ -765,13 +782,16 @@ namespace EnglishDictationTool
             Font font = FontFor(block.Role);
             float line = font.GetHeight(g), height = (float)Math.Ceiling(line * 1.32f), y = 0;
             Color color = Color.FromArgb(StyleFor(block.Role).color);
-            if (block.Hint && color.ToArgb() == Color.White.ToArgb()) color = UiPalette.Current.Muted;
+            if (block.Hint && color.ToArgb() == Color.White.ToArgb())
+                color = LightBackground() ? Color.FromArgb(76, 76, 76) : UiPalette.Current.Muted;
             TextAppearance builtIn;
             if (Original.text.TryGetValue(block.Role, out builtIn) && color.ToArgb() == builtIn.color)
             {
-                if (block.Role == "correct") color = UiPalette.Current.Accent;
-                if (block.Role == "mastered") color = UiPalette.Current.Goal;
-                if (block.Role == "error") color = UiPalette.Current.Warning;
+                if (block.Role == "correct" || block.Role == "error")
+                    color = Theme.AnswerColor(block.Role == "correct", LightBackground());
+                else if (block.Role == "mastered") color = UiPalette.Current.Goal;
+                else if (color.ToArgb() == Color.White.ToArgb() && LightBackground())
+                    color = Color.FromArgb(45, 45, 45);
             }
             string content = block.Text.Replace("\r", "");
             foreach (string paragraph in content.Split('\n'))
@@ -829,6 +849,8 @@ namespace EnglishDictationTool
                 string role = target ? "exampleTarget" : "example";
                 Font font = FontFor(role);
                 TextAppearance style = StyleFor(role);
+                Color ink = style.color == Color.White.ToArgb() && LightBackground()
+                    ? Color.FromArgb(45, 45, 45) : Color.FromArgb(style.color);
                 float h = font.GetHeight(g) * 1.3f;
                 float weight = target && style.weight > 700 ? (style.weight - 700) / 200f : 0;
                 foreach (Match token in Regex.Matches(value.Replace("\r", ""), @"\n|[^\S\n]+|[^\s]+"))
@@ -850,7 +872,7 @@ namespace EnglishDictationTool
                         if (x > 0 || !string.IsNullOrWhiteSpace(part))
                         {
                             line = Math.Max(line, h);
-                            runs.Add(new Run { Text = part, Font = font, Color = Color.FromArgb(style.color),
+                            runs.Add(new Run { Text = part, Font = font, Color = ink,
                                 Left = x, Top = top + y, Height = h, Example = true, Weight = weight });
                             x += w;
                         }

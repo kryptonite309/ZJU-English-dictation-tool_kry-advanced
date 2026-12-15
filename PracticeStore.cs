@@ -44,6 +44,7 @@ namespace EnglishDictationTool
     {
         public int index { get; set; }
         public int attemptsBefore { get; set; }
+        public bool deferred { get; set; }
         public WordEntry word { get; set; }
         public NotebookRecord previous { get; set; }
         public string after { get; set; }
@@ -92,6 +93,12 @@ namespace EnglishDictationTool
         {
             IndexSession();
             return attemptedIndices.Contains(taskIndex);
+        }
+
+        internal int PendingRetries(int currentIndex)
+        {
+            IndexSession();
+            return attemptedIndices.Count(i => i >= currentIndex);
         }
 
         internal IEnumerable<PracticeAttempt> CurrentAttempts()
@@ -188,6 +195,14 @@ namespace EnglishDictationTool
                 change();
                 if (frame != null)
                 {
+                    // A deferred miss has moved between capturing this frame
+                    // and adding it to the undo stack.
+                    if (state.attempts.Count > frame.attemptsBefore)
+                    {
+                        int position = state.attempts.Last().taskIndex;
+                        frame.deferred = position != frame.index;
+                        frame.index = position;
+                    }
                     frame.after = notebooks.LearningStamp(word);
                     state.undo.Add(frame);
                     undoJson = null;
@@ -195,6 +210,41 @@ namespace EnglishDictationTool
                 TrimUndo(limit);
                 Save();
             });
+        }
+
+        // Move the original question instead of appending another copy.
+        // Its previous answers, example and mode keep a single identity.
+        internal void DeferWrongAnswer(GameEngine engine, int index)
+        {
+            if (index < 0 || index >= engine.CurrentDeck.Count || engine.CurrentIndex != index + 1
+                || state.attempts.Count == 0 || state.attempts.Last().taskIndex != index
+                || state.attempts.Last().correct || state.attempts.Last().sessionId != Current.id)
+                throw new InvalidOperationException("待重练的题目与本次作答不匹配。");
+            MoveTask(engine, index, engine.CurrentDeck.Count - 1);
+            engine.CurrentIndex = index;
+            engine.GetNextQuestion();
+        }
+
+        private void MoveTask(GameEngine engine, int from, int to)
+        {
+            if (from == to) return;
+            engine.MoveTask(from, to);
+            RemapTasks(i => i == from ? to : i > from && i <= to ? i - 1
+                : i >= to && i < from ? i + 1 : i);
+        }
+
+        private void RemapTasks(Func<int, int> remap)
+        {
+            IndexSession();
+            attemptedIndices.Clear();
+            foreach (var attempt in sessionAttempts)
+            {
+                attempt.taskIndex = remap(attempt.taskIndex);
+                attemptedIndices.Add(attempt.taskIndex);
+            }
+            foreach (var frame in state.undo) frame.index = remap(frame.index);
+            liveRows.Clear();
+            deckJson = undoJson = null;
         }
 
         private void TrimUndo(int limit)
@@ -215,7 +265,7 @@ namespace EnglishDictationTool
                 || !state.completed.Any(x => x.id == Current.id))) return null;
             PracticeUndo frame = state.undo.Last();
             int from = frame.index, to = engine.CurrentIndex;
-            if (from < 0 || from >= engine.CurrentDeck.Count || from > to + 1 ||
+            if (from < 0 || from >= engine.CurrentDeck.Count || (!frame.deferred && from > to + 1) ||
                 (!atEnd && to >= engine.CurrentDeck.Count) ||
                 !engine.CurrentDeck[from].Equals(frame.word) ||
                 frame.attemptsBefore < 0 || frame.attemptsBefore > state.attempts.Count ||
@@ -243,14 +293,18 @@ namespace EnglishDictationTool
                     engine.CurrentIndex = from;
                     engine.GetNextQuestion();
                 }
+                else if (frame.deferred && from > to)
+                {
+                    // On the correction page return to the original prompt.
+                    // If the next prompt is live, preserve it and its draft.
+                    MoveTask(engine, from, Current.feedback == null ? to + 1 : to);
+                    engine.GetNextQuestion();
+                }
                 else if (from < to)
                 {
                     int count = engine.RequeueAfterCurrent(from);
-                    Func<int, int> remap = i => i < from || i > to ? i
-                        : i < from + count ? to - count + 1 + i - from : i - count;
-                    foreach (PracticeAttempt a in CurrentAttempts())
-                        a.taskIndex = remap(a.taskIndex);
-                    foreach (PracticeUndo old in state.undo) old.index = remap(old.index);
+                    RemapTasks(i => i < from || i > to ? i
+                        : i < from + count ? to - count + 1 + i - from : i - count);
                 }
                 // The archive prefix predates this session. Only its suffix
                 // can have changed through removing an attempt or remapping.

@@ -51,6 +51,7 @@ if ($StabilityTests) {
         "$sourceDirectory\tests\StabilityTests.cs",
         "$sourceDirectory\tests\FlowTests.cs",
         "$sourceDirectory\tests\FreePracticeRangeTests.cs",
+        "$sourceDirectory\tests\FreeRetryTests.cs",
         "$sourceDirectory\tests\SpellingCoachTests.cs",
         "$sourceDirectory\tests\SmartReviewTests.cs",
         "$sourceDirectory\tests\WordbookStudioTests.cs",

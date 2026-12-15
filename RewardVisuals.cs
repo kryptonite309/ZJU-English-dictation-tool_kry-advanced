@@ -283,7 +283,7 @@ namespace EnglishDictationTool
             int barHeight = Math.Min(8, Math.Max(3, Height / 6));
             int textHeight = Height - barHeight - 6;
             float pulse = clock.IsRunning ? (float)Math.Max(0, 1 - clock.Elapsed.TotalMilliseconds / HighlightMs) : 0;
-            Color accent = incorrect ? UiPalette.Current.Warning : celebrated ? RewardVisuals.Goal : RewardVisuals.Accent;
+            Color accent = result.Length == 0 ? RewardVisuals.Accent : Theme.AnswerColor(!incorrect);
             RewardVisuals.Track(g, new Rectangle(1, Height - barHeight - 2, Width - 2, barHeight),
                 DisplayedFraction, ModernUI.Blend(RewardVisuals.Accent, accent, pulse));
             if (textHeight < 14) return;

@@ -143,6 +143,12 @@ namespace EnglishDictationTool
                         "favorites round-trip preserves checked units");
                     Pump(60);
                     Capture(form, "crossbook");
+                    var retryMode = Field<ComboBox>(main, "freeRetryChoice");
+                    int originalMode = retryMode.SelectedIndex;
+                    retryMode.SelectedIndex = 1;
+                    Pump(40);
+                    Capture(form, "crossbook-tail");
+                    retryMode.SelectedIndex = originalMode;
                     form.ClientSize = new Size(1050, 690);
                     Pump(70);
                     Capture(form, "crossbook-small");

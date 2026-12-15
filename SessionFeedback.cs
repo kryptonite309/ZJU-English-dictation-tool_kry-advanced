@@ -36,12 +36,13 @@ namespace EnglishDictationTool
             string template;
             TextAppearance error = appearance.Settings.text["error"];
             bool standard = !correct && appearance.Settings.prompts.TryGetValue("error", out template)
-                && template == "正确答案  {answer}" && error.color == DefaultError.color
+                && (template == "正确答案  {answer}" || template == "✗ 错误；正确答案：{answer}")
+                && error.color == DefaultError.color
                 && error.font == DefaultError.font && error.size == DefaultError.size
                 && error.weight == DefaultError.weight && error.bold == DefaultError.bold;
-            canvas.Topic(correct ? "已答对" : standard ? "正确答案" : "订正", category, !correct);
+            canvas.ResultTopic(correct ? "已答对" : "待订正", category, correct);
             if (standard)
-                canvas.Add(expected, "word");
+                canvas.Add("正确答案：" + expected, "correct");
             else
             {
                 string result = appearance.Prompt(correct ? "correct" : "error", word, input, expected);
@@ -55,9 +56,10 @@ namespace EnglishDictationTool
             {
                 string compare = string.IsNullOrWhiteSpace(comparedWith) ? expected : comparedWith;
                 string hint = SpellingCoach.Hint(input, compare, mode, word);
-                if (!string.Equals(expected, compare, StringComparison.OrdinalIgnoreCase))
-                    mine += "    对照答案：" + compare;
-                canvas.Add(mine, "normal");
+                bool alternate = !string.Equals(expected, compare, StringComparison.OrdinalIgnoreCase);
+                if (alternate && !standard) mine += "    对照答案：" + compare;
+                canvas.Add(mine, standard ? "error" : "normal");
+                if (alternate && standard) canvas.Add("对照答案：" + compare, "correct");
                 if (hint.Length > 0) canvas.AddHint(hint);
                 // Reports already contain both full answers. Keep every edit
                 // when several letters are wrong, without repeating the pair.
@@ -67,7 +69,10 @@ namespace EnglishDictationTool
                     bool report = lines.Length >= 4 && lines[0].StartsWith("拼写差异", StringComparison.Ordinal);
                     string changes = report ? string.Join("\n", lines.Skip(3)) : difference;
                     if (hint.Length == 0 || !report || changes.Contains("；"))
-                        canvas.Add(changes, "error");
+                    {
+                        if (standard) canvas.AddHint(changes);
+                        else canvas.Add(changes, "error");
+                    }
                 }
             }
             else canvas.AddHint(mine);

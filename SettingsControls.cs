@@ -38,6 +38,10 @@ namespace EnglishDictationTool
 
         internal static void Option(Graphics g, ButtonBase control, bool value, bool round, bool focus)
         {
+            // ButtonBase normally paints its own background in OnPaint.
+            // Our owner-drawn buttons bypass that path. Buffered surfaces
+            // can still contain a label from a different control or page.
+            g.Clear(control.BackColor);
             int side = 18;
             Draw(g, new Rectangle(3, (control.Height - side) / 2, side, side), value, round, control.Enabled, focus);
             var bounds = new Rectangle(29, 0, Math.Max(1, control.Width - 30), control.Height);
@@ -53,7 +57,12 @@ namespace EnglishDictationTool
 
     internal sealed class SettingsCheck : CheckBox
     {
-        public SettingsCheck() { DoubleBuffered = true; Cursor = Cursors.Hand; }
+        public SettingsCheck()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.Opaque | ControlStyles.AllPaintingInWmPaint
+                | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            Cursor = Cursors.Hand;
+        }
         public override Size GetPreferredSize(Size available)
         {
             var size = base.GetPreferredSize(available);
@@ -65,7 +74,12 @@ namespace EnglishDictationTool
 
     internal sealed class SettingsRadio : RadioButton
     {
-        public SettingsRadio() { DoubleBuffered = true; Cursor = Cursors.Hand; }
+        public SettingsRadio()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.Opaque | ControlStyles.AllPaintingInWmPaint
+                | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            Cursor = Cursors.Hand;
+        }
         public override Size GetPreferredSize(Size available)
         {
             var size = base.GetPreferredSize(available);
@@ -191,7 +205,7 @@ namespace EnglishDictationTool
             list.Controls.Add(empty);
             Group("学习");
             Link("每日计划", "数量 新学 数目 列表 复习 每日目标 达标 记时 计时 时间 动效 词数 配额 单元 随机 跨日");
-            Link("自由练习", "范围 来源 跨书 跨词书 多本 跨书本 词书 单元 Shift 连选 收藏夹 顺序 题型 错题 自由模式 重试 首字母 单词 短语");
+            Link("自由练习", "范围 来源 跨书 跨词书 多本 跨书本 词书 单元 Shift 连选 收藏夹 顺序 题型 错题 自由模式 重试 重练 回放 末尾 列表末尾 延后 循环 首字母 单词 短语");
             Link("答题与归档", "判定 单词本 斩 提示 宽松 词组 短语 错题 例句 听写 拼写 题型 顺序 复习间隔 易错 复现 首字母");
             Link("快捷键", "按键 翻页 预习 上一页 下一页 暂停 撤销 操作 提示 斩 收藏 重播");
             Group("学习资料");
