@@ -67,15 +67,22 @@ namespace EnglishDictationTool
         private string archivedSessions;
         private int archiveLength;
 
-        public PracticeStore(string root)
+        // Keep the original file and undo stack independent from the new
+        // learning-center session. A 1.x client can still read the normal slot.
+        public PracticeStore Drills { get; private set; }
+
+        public PracticeStore(string root) : this(root, false) { }
+
+        private PracticeStore(string root, bool isDrill)
         {
-            path = Path.Combine(root, "practice_state.json");
+            if (!isDrill) Drills = new PracticeStore(root, true);
+            path = Path.Combine(root, isDrill ? "drill_state.json" : "practice_state.json");
             if (File.Exists(path))
             {
                 state = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }
-                    .Deserialize<PracticeState>(File.ReadAllText(path, Encoding.UTF8));
-                if (state == null || state.version != 1)
-                    throw new InvalidDataException("自由练习进度文件无效，未覆盖原文件。");
+                    .Deserialize<PracticeState>(File.ReadAllText(path, new UTF8Encoding(false, true)));
+                if (!Readable(state))
+                    throw new InvalidDataException(Path.GetFileName(path) + " 进度无效，未覆盖原文件。");
             }
             else state = new PracticeState { version = 1, attempts = new List<PracticeAttempt>(),
                 completed = new List<PracticeSessionState>() };
@@ -84,9 +91,38 @@ namespace EnglishDictationTool
             if (state.completed == null) state.completed = new List<PracticeSessionState>();
         }
 
+        internal static bool Readable(PracticeState saved)
+        {
+            if (saved == null || saved.version != 1 ||
+                (saved.current == null && saved.attempts == null && saved.completed == null)) return false;
+            if ((saved.attempts != null && saved.attempts.Any(a => a == null))
+                || (saved.completed != null && saved.completed.Any(s => s == null))
+                || (saved.undo != null && saved.undo.Any(f => f == null || f.word == null))) return false;
+            if (saved.current == null || !saved.current.active) return true;
+            var engine = saved.current.engine;
+            return engine != null && engine.deck != null && engine.currentIndex >= 0
+                && engine.currentIndex <= engine.deck.Count && engine.deck.All(x => x != null);
+        }
+
         public PracticeSessionState Current { get { return state.current; } }
         public IList<PracticeAttempt> Attempts { get { return state.attempts.AsReadOnly(); } }
         public IList<PracticeSessionState> Completed { get { return state.completed.AsReadOnly(); } }
+
+        public IEnumerable<PracticeAttempt> AllAttempts
+        {
+            get { return Drills == null ? Attempts : Attempts.Concat(Drills.Attempts); }
+        }
+
+        public IEnumerable<PracticeSessionState> AllSessions
+        {
+            get
+            {
+                foreach (var session in Completed) yield return session;
+                if (Current != null && Current.active) yield return Current;
+                if (Drills != null)
+                    foreach (var session in Drills.AllSessions) yield return session;
+            }
+        }
 
         public void Begin(GameEngine engine, string kind = "free")
         {
@@ -184,7 +220,17 @@ namespace EnglishDictationTool
             bool dictationMeaningShown, bool paused)
         {
             if (state.current == null || !state.current.active) return;
-            state.current.engine = engine.ExportState();
+            PracticeEngineSnapshot next = engine.ExportState();
+            PracticeEngineSnapshot saved = state.current.engine;
+            if (saved != null && (state.current.input ?? string.Empty) == (input ?? string.Empty)
+                && state.current.revealStage == Math.Max(0, revealStage)
+                && state.current.dictationMeaningShown == dictationMeaningShown && state.current.paused == paused
+                && next.currentIndex == saved.currentIndex && next.reviewMode == saved.reviewMode
+                && next.favoriteMode == saved.favoriteMode && next.retryOnWrong == saved.retryOnWrong
+                && next.showFirstLetter == saved.showFirstLetter && saved.deck != null
+                && saved.modes != null && saved.examples != null && next.deck.SequenceEqual(saved.deck)
+                && next.modes.SequenceEqual(saved.modes) && next.examples.SequenceEqual(saved.examples)) return;
+            state.current.engine = next;
             state.current.input = input ?? string.Empty;
             state.current.revealStage = Math.Max(0, revealStage);
             state.current.dictationMeaningShown = dictationMeaningShown;
@@ -220,6 +266,14 @@ namespace EnglishDictationTool
             if (state.current == null || !state.current.active || state.current.engine == null)
                 throw new InvalidOperationException("没有可继续的自由练习。");
             engine.RestoreState(state.current.engine);
+            if (engine.CurrentIndex != state.current.engine.currentIndex)
+            {
+                // The user may have mastered the paused word in the notebook.
+                // Its draft and hint stage belong to that task alone.
+                state.current.input = string.Empty;
+                state.current.revealStage = 0;
+                state.current.dictationMeaningShown = false;
+            }
         }
 
         public void SetPaused(bool paused)
@@ -239,7 +293,9 @@ namespace EnglishDictationTool
         public void SetViewedAttempt(int index)
         {
             if (state.current == null) return;
-            state.current.viewedAttemptIndex = index < 0 ? (int?)null : index;
+            int? selected = index < 0 ? (int?)null : index;
+            if (state.current.viewedAttemptIndex == selected) return;
+            state.current.viewedAttemptIndex = selected;
             Save();
         }
 
@@ -250,8 +306,6 @@ namespace EnglishDictationTool
             state.current.active = false;
             state.current.paused = false;
             state.completed.Add(state.current);
-            if (state.completed.Count > 500)
-                state.completed.RemoveRange(0, state.completed.Count - 500);
             Save();
         }
 

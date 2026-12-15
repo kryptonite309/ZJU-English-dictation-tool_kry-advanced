@@ -66,7 +66,7 @@ namespace EnglishDictationTool
                 }
                 if (includeDay(list.studyDate)) result.milliseconds += Math.Max(0, list.activeMilliseconds);
             }
-            foreach (PracticeAttempt attempt in practice.Attempts.Where(x => include(x.answeredAt)))
+            foreach (PracticeAttempt attempt in practice.AllAttempts.Where(x => include(x.answeredAt)))
             {
                 result.freeAttempts++;
                 result.attempts++;
@@ -79,10 +79,8 @@ namespace EnglishDictationTool
                 else result.retries++;
                 AddTrend(result, StudyStore.StudyDay(attempt.answeredAt), attempt.correct);
             }
-            foreach (PracticeSessionState session in practice.Completed)
+            foreach (PracticeSessionState session in practice.AllSessions)
                 if (include(session.createdAt)) result.milliseconds += Math.Max(0, session.activeMilliseconds);
-            if (practice.Current != null && practice.Current.active && include(practice.Current.createdAt))
-                result.milliseconds += Math.Max(0, practice.Current.activeMilliseconds);
             return result;
         }
 

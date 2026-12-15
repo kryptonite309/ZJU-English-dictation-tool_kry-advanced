@@ -154,11 +154,20 @@ namespace EnglishDictationTool
                 && owner.Visible && owner.FindForm() != null && owner.FindForm().ContainsFocus;
             if (shouldRun && !running) { segment.Restart(); running = true; }
             else if (!shouldRun && running) CommitSegment();
+            else if (running && segment.ElapsedMilliseconds >= 30000) Checkpoint();
             if (label != null)
             {
                 label.Visible = enabled;
                 label.Text = DisplayText(TotalMilliseconds, precision);
             }
+        }
+
+        public void Checkpoint()
+        {
+            if (!running) return;
+            CommitSegment();
+            segment.Restart();
+            running = true;
         }
 
         public void StopAndCommit()

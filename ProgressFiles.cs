@@ -28,11 +28,23 @@ namespace EnglishDictationTool
         [ThreadStatic] private static Batch active;
         private const string Folder = "data\\_progress-save";
         private const string Marker = "commit.json";
+        private static readonly HashSet<string> interrupted =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        internal static event Action<Exception> Interrupted;
+        internal static bool ClosingAfterFailure;
+        private static readonly string[] PrimaryFiles =
+            { "notebook_state.json", "study_state.json", "practice_state.json", "drill_state.json" };
+
+        internal static bool IsInterrupted(string root)
+        {
+            lock (Gate) return interrupted.Contains(Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar));
+        }
 
         private sealed class Entry
         {
             public string name { get; set; }
             public string hash { get; set; }
+            public string previous { get; set; }
         }
 
         private sealed class Batch
@@ -51,8 +63,56 @@ namespace EnglishDictationTool
         {
             string directory = Path.Combine(root, Folder);
             Directory.CreateDirectory(directory);
-            return new FileStream(Path.Combine(directory, "session.lock"), FileMode.OpenOrCreate,
+            var handle = new FileStream(Path.Combine(directory, "session.lock"), FileMode.OpenOrCreate,
                 FileAccess.ReadWrite, FileShare.None);
+            // Only a fresh exclusive session may re-open a failed directory.
+            lock (Gate) interrupted.Remove(Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar));
+            return handle;
+        }
+
+        // Called under the session lock, after interrupted saves/restores and
+        // before constructing *any* store that might migrate a legacy file.
+        internal static void PrepareInstallation(string root)
+        {
+            string directory = Path.Combine(root, Folder);
+            Directory.CreateDirectory(directory);
+            foreach (string file in PrimaryFiles)
+                if (File.Exists(Path.Combine(directory, file + ".present"))
+                    && !File.Exists(Path.Combine(root, file)))
+                    throw new InvalidDataException("找不到已有学习记录 " + file + "。已停止新建，请从备份恢复。");
+            string lists = Path.Combine(root, "study_lists");
+            bool study = File.Exists(Path.Combine(root, "study_state.json"));
+            if (!study && Directory.Exists(lists) && Directory.EnumerateFiles(lists, "*.json").Any())
+                throw new InvalidDataException("已有学习列表但缺少 study_state.json，请从备份恢复。");
+            if (study && !File.Exists(Path.Combine(root, "notebook_state.json")))
+                throw new InvalidDataException("已有学习记录但缺少 notebook_state.json，请从备份恢复。");
+
+            string receipt = Path.Combine(directory, "installed-v2.json");
+            if (!File.Exists(receipt))
+            {
+                string snapshot = null;
+                if (PrimaryFiles.Concat(new[] { "wrong_words.json" }).Any(f => File.Exists(Path.Combine(root, f))))
+                {
+                    // Normal manual backups remain visible and never rotate out.
+                    var backup = new BackupService(root).Create(true, int.MaxValue);
+                    snapshot = Path.GetFileName(backup.path);
+                }
+                AtomicWrite(receipt, new JavaScriptSerializer().Serialize(new {
+                    version = UpdateService.CurrentVersion, manualBackup = snapshot, createdAt = DateTime.Now
+                }));
+            }
+            // Executable-only updates from older clients do not copy this marker.
+            string flag = Path.Combine(root, "data", "preserve-archived-progress-v1.4.0.flag");
+            if (!File.Exists(flag)) AtomicWrite(flag, "Preserve existing archived and paused lists.");
+            foreach (string name in PrimaryFiles.Where(f => File.Exists(Path.Combine(root, f))))
+                RecordPresence(directory, name);
+        }
+
+        private static void RecordPresence(string directory, string name)
+        {
+            if (!PrimaryFiles.Contains(name)) return;
+            string file = Path.Combine(directory, name + ".present");
+            if (!File.Exists(file)) AtomicWrite(file, "1");
         }
 
         // A nested operation (e.g. the last answer also stopping the clock) shares
@@ -70,6 +130,11 @@ namespace EnglishDictationTool
             lock (Gate)
             {
                 var batch = new Batch(root);
+                if (interrupted.Contains(batch.Root))
+                {
+                    if (ClosingAfterFailure) return;
+                    throw new IOException("上一次保存未完成。请重新启动默写器恢复进度。");
+                }
                 string directory = Path.Combine(batch.Root, Folder);
                 string marker = Path.Combine(directory, Marker);
                 if (File.Exists(marker)) Recover(batch.Root);
@@ -83,6 +148,18 @@ namespace EnglishDictationTool
                         AtomicWrite(marker, new JavaScriptSerializer().Serialize(batch.Files));
                         Publish(batch.Root, batch.Files);
                     }
+                }
+                catch (Exception error)
+                {
+                    // Do not let a later timer or closing one window persist
+                    // just one store from an aborted in-memory action.
+                    if (batch.Writers.Count != 0 || error is IOException || error is UnauthorizedAccessException)
+                    {
+                        interrupted.Add(batch.Root);
+                        var notify = Interrupted;
+                        if (notify != null) notify(error);
+                    }
+                    throw;
                 }
                 finally { active = null; }
                 foreach (Action notify in batch.Notifications.Values) notify();
@@ -112,13 +189,12 @@ namespace EnglishDictationTool
             Directory.CreateDirectory(dir);
             string stage = StagePath(dir, active.Files.Count);
             WriteFlushed(stage, json, FileMode.Create);
-            active.Files.Add(new Entry { name = name, hash = Hash(stage) });
+            active.Files.Add(new Entry { name = name, hash = Hash(stage), previous = ExistingHash(full) });
         }
 
         private static void ValidateName(string name)
         {
-            if (name == "study_state.json" || name == "practice_state.json"
-                || name == "notebook_state.json" || name == "wrong_words.json") return;
+            if (PrimaryFiles.Contains(name) || name == "wrong_words.json") return;
             if (!string.IsNullOrEmpty(name) && Path.GetDirectoryName(name) == "study_lists"
                 && Path.GetExtension(name) == ".json"
                 && Path.GetFileName(name).IndexOfAny(Path.GetInvalidFileNameChars()) < 0) return;
@@ -135,6 +211,13 @@ namespace EnglishDictationTool
             using (SHA256 sha = new SHA256CryptoServiceProvider())
             using (FileStream input = File.OpenRead(path))
                 return Convert.ToBase64String(sha.ComputeHash(input));
+        }
+
+        private static string ExistingHash(string path)
+        {
+            try { return Hash(path); }
+            catch (FileNotFoundException) { return "-"; }
+            catch (DirectoryNotFoundException) { return "-"; }
         }
 
         internal static bool HasPendingSave(string root)
@@ -162,6 +245,14 @@ namespace EnglishDictationTool
                     string current = File.Exists(stage) ? stage : Path.Combine(root, files[i].name);
                     if (!File.Exists(current) || Hash(current) != files[i].hash)
                         throw new InvalidDataException("未完成的学习记录校验失败，已保留现场：" + files[i].name);
+                    // A previous version may have saved a newer answer since
+                    // this transaction was interrupted. Preserve both on conflict.
+                    if (files[i].previous != null && File.Exists(stage))
+                    {
+                        string actual = ExistingHash(Path.Combine(root, files[i].name));
+                        if (actual != files[i].previous && actual != files[i].hash)
+                            throw new InvalidDataException("中断后记录又有变化。已保留两份数据，请核对 " + files[i].name);
+                    }
                 }
                 Publish(root, files);
             }
@@ -178,6 +269,7 @@ namespace EnglishDictationTool
                 Directory.CreateDirectory(Path.GetDirectoryName(target));
                 Replace(stage, target);
             }
+            foreach (Entry entry in files) RecordPresence(directory, entry.name);
             File.Delete(Path.Combine(directory, Marker));
         }
 

@@ -33,6 +33,7 @@ namespace EnglishDictationTool
     {
         public WordEntry word { get; set; }
         public string notebook { get; set; }
+        public string membershipRevision { get; set; }
         public int correctCount { get; set; }
         public int exampleCorrectCount { get; set; }
         public int dictationCorrectCount { get; set; }
@@ -100,13 +101,15 @@ namespace EnglishDictationTool
             statePath = Path.Combine(projectRoot, "notebook_state.json");
             legacyWrongPath = Path.Combine(projectRoot, "wrong_words.json");
             migrationBackupPath = Path.Combine(projectRoot, "wrong_words.pre-migration.json");
-            if (File.Exists(statePath)) Load();
+            bool existing = File.Exists(statePath);
+            if (existing) Load();
             else MigrateLegacyWrongWords();
             bool changed = NormalizeFavorites();
             if (ConsolidateDuplicateWords()) changed = true;
             if (state.problemFairRound < 1) { state.problemFairRound = 1; changed = true; }
             if (EnrichPartsOfSpeech()) changed = true;
-            if (changed) Save();
+            if (changed && (!existing || !File.Exists(Path.Combine(projectRoot,"data",
+                "preserve-archived-progress-v1.4.0.flag")))) Save();
         }
 
         public bool ReviewFirstLetter
@@ -221,7 +224,7 @@ namespace EnglishDictationTool
             NotebookRecord record = FindRecord(word);
             if (record == null)
             {
-                record = new NotebookRecord { word = word, notebook = Notebooks.None };
+                record = new NotebookRecord { word = word, notebook = Notebooks.None, favoriteFolderIds = new List<string>() };
                 state.records.Add(record);
             }
             else record.word = DataLoader.MergeWordEntry(new[] { record.word, word });
@@ -300,7 +303,9 @@ namespace EnglishDictationTool
                 {
                     record.favoriteFolderIds = record.favorite ? new List<string> { state.defaultFavoriteFolderId }
                         : new List<string>();
-                    changed = true;
+                    // Null is a normal legacy value for an unfavorited word.
+                    // Avoid rewriting the notebook just for opening the app.
+                    if (record.favorite) changed = true;
                 }
                 List<string> valid = record.favoriteFolderIds.Where(id => GetFavoriteFolder(id) != null).Distinct().ToList();
                 if (!valid.SequenceEqual(record.favoriteFolderIds)) changed = true;
@@ -353,7 +358,7 @@ namespace EnglishDictationTool
             record.lastProblemResult = correct ? (completed ? "completed" : "correct") : "wrong";
             if (completed) record.lastProblemCompletedAt = when;
             record.lastEditedAt = when;
-            Save();
+            SaveRecord(record);
         }
 
         public string GetNotebook(WordEntry word)
@@ -392,7 +397,7 @@ namespace EnglishDictationTool
         {
             NotebookRecord record = FindRecord(word) ?? new NotebookRecord { notebook = Notebooks.None };
             // Favorites and their edit timestamps are independent of learning undo.
-            return Serialize(new { record.notebook, record.correctCount, record.exampleCorrectCount,
+            return (record.membershipRevision ?? "") + Serialize(new { record.notebook, record.correctCount, record.exampleCorrectCount,
                 record.dictationCorrectCount, record.spellingCorrectCount, record.errorCount,
                 record.lastAnsweredAt, record.lastProblemAttemptAt, record.lastProblemCompletedAt,
                 record.lastProblemResult });
@@ -414,6 +419,7 @@ namespace EnglishDictationTool
                 {
                     NotebookRecord old = before ?? new NotebookRecord { notebook = Notebooks.None };
                     current.notebook = old.notebook;
+                    current.membershipRevision = old.membershipRevision;
                     current.correctCount = old.correctCount;
                     current.exampleCorrectCount = old.exampleCorrectCount;
                     current.dictationCorrectCount = old.dictationCorrectCount;
@@ -429,7 +435,7 @@ namespace EnglishDictationTool
             if (recent != null && state.recent.Count > 0
                 && DataLoader.WordKey(state.recent[0]) == DataLoader.WordKey(word))
                 state.recent = recent.Take(5).ToList();
-            Save();
+            SaveRecord(current);
         }
 
         public string Snapshot()
@@ -483,7 +489,7 @@ namespace EnglishDictationTool
             NotebookRecord record = FindRecord(word);
             if (record == null)
             {
-                record = new NotebookRecord { word = word, notebook = Notebooks.None };
+                record = new NotebookRecord { word = word, notebook = Notebooks.None, favoriteFolderIds = new List<string>() };
                 state.records.Add(record);
             }
             else record.word = DataLoader.MergeWordEntry(new[] { record.word, word });
@@ -514,7 +520,7 @@ namespace EnglishDictationTool
                 }
             }
             AddRecent(word);
-            Save();
+            SaveRecord(record);
             return outcome;
         }
 
@@ -543,7 +549,7 @@ namespace EnglishDictationTool
             {
                 if (record == null)
                 {
-                    record = new NotebookRecord { word = word };
+                    record = new NotebookRecord { word = word, favoriteFolderIds = new List<string>() };
                     state.records.Add(record);
                 }
                 record.notebook = Notebooks.Wrong;
@@ -561,26 +567,16 @@ namespace EnglishDictationTool
             }
 
             AddRecent(word);
-            Save();
+            SaveRecord(record);
             return outcome;
         }
 
         public bool SkipWithoutPenalty(WordEntry word)
         {
-            NotebookRecord record = FindRecord(word);
-            bool removed = record != null && record.notebook == Notebooks.Wrong;
-            if (removed)
-            {
-                record.notebook = Notebooks.None;
-                record.correctCount = 0;
-                record.exampleCorrectCount = 0;
-                record.dictationCorrectCount = 0;
-                record.spellingCorrectCount = 0;
-                record.lastEditedAt = DateTime.Now;
-            }
+            // A skip must not remove a word, clear counters or rewrite its history.
             AddRecent(word);
-            Save();
-            return removed;
+            SaveRecord(null);
+            return false;
         }
 
         public void Master(WordEntry word)
@@ -596,7 +592,7 @@ namespace EnglishDictationTool
             NotebookRecord record = FindRecord(word);
             if (record == null)
             {
-                record = new NotebookRecord { word = word, notebook = Notebooks.None };
+                record = new NotebookRecord { word = word, notebook = Notebooks.None, favoriteFolderIds = new List<string>() };
                 state.records.Add(record);
             }
             else record.word = DataLoader.MergeWordEntry(new[] { record.word, word });
@@ -608,24 +604,27 @@ namespace EnglishDictationTool
                 record.dictationCorrectCount = 0;
             }
             record.notebook = notebook;
+            // A later manual change wins even if the user moves the word back.
+            // Favorite-only edits deliberately do not touch this revision.
+            record.membershipRevision = Guid.NewGuid().ToString("N");
             record.lastEditedAt = DateTime.Now;
 
             AddRecent(word);
-            Save();
+            SaveRecord(record);
         }
 
         public void ClearWrongWords()
         {
-            foreach (NotebookRecord record in state.records.Where(x =>
-                x.notebook == Notebooks.Wrong && x.favorite))
+            // Clearing a notebook is a membership change. Historical errors,
+            // review dates, draw counts and favorites remain part of the archive.
+            foreach (NotebookRecord record in state.records.Where(x => x.notebook == Notebooks.Wrong))
             {
                 record.notebook = Notebooks.None;
+                record.membershipRevision = Guid.NewGuid().ToString("N");
                 record.correctCount = record.exampleCorrectCount = record.dictationCorrectCount
                     = record.spellingCorrectCount = 0;
                 record.lastEditedAt = DateTime.Now;
             }
-            state.records.RemoveAll(item => item.notebook == Notebooks.Wrong && !item.favorite);
-            indexedRecords = null;
             Save();
         }
 
@@ -680,6 +679,7 @@ namespace EnglishDictationTool
                         favorite = source.favorite,
                         favoriteFolderIds = source.favoriteFolderIds == null ? null : new List<string>(source.favoriteFolderIds),
                         notebook = source.notebook,
+                        membershipRevision = source.membershipRevision,
                         correctCount = source.correctCount,
                         exampleCorrectCount = source.exampleCorrectCount,
                         dictationCorrectCount = source.dictationCorrectCount,
@@ -700,6 +700,8 @@ namespace EnglishDictationTool
                 }
                 changed = true;
                 target.word = DataLoader.MergeWordEntry(new[] { target.word, source.word });
+                if (source.membershipRevision != null && (target.membershipRevision == null
+                    || source.lastEditedAt >= target.lastEditedAt)) target.membershipRevision = source.membershipRevision;
                 target.favorite |= source.favorite;
                 target.favoriteFolderIds = (target.favoriteFolderIds ?? new List<string>())
                     .Concat(source.favoriteFolderIds ?? new List<string>()).Distinct().ToList();
@@ -803,7 +805,7 @@ namespace EnglishDictationTool
             NotebookState migrated = NewState();
             if (File.Exists(legacyWrongPath))
             {
-                string json = File.ReadAllText(legacyWrongPath, Encoding.UTF8);
+                string json = File.ReadAllText(legacyWrongPath, new UTF8Encoding(false, true));
                 List<WordEntry> oldWords = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Deserialize<List<WordEntry>>(json);
                 if (oldWords == null) throw new InvalidDataException("旧错题本不是单词数组，迁移已停止。");
                 foreach (WordEntry word in oldWords.Where(item => item != null).Distinct())
@@ -825,7 +827,7 @@ namespace EnglishDictationTool
 
         private void Load()
         {
-            string json = File.ReadAllText(statePath, Encoding.UTF8);
+            string json = File.ReadAllText(statePath, new UTF8Encoding(false, true));
             NotebookState loaded = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Deserialize<NotebookState>(json);
             Validate(loaded);
             state = loaded;
@@ -845,11 +847,37 @@ namespace EnglishDictationTool
             }
         }
 
+        private readonly Dictionary<NotebookRecord, string> savedRecords =
+            new Dictionary<NotebookRecord, string>();
+
         private void Save()
         {
+            savedRecords.Clear();
+            SaveRecord(null);
+        }
+
+        // Single-word actions invalidate one entry. Folder operations, migration,
+        // snapshot restores and batch edits always call the full Save above.
+        private void SaveRecord(NotebookRecord changed)
+        {
+            if (changed != null) savedRecords.Remove(changed);
             ProgressFiles.Save(projectRoot, this, delegate
             {
-                ProgressFiles.Stage(statePath, Serialize(state));
+                string header = Serialize(new { state.version, state.reviewFirstLetter,
+                    state.reviewCorrectTarget, state.masteryShortcut, state.problemFairRound,
+                    state.recent, state.favoriteFolders, state.defaultFavoriteFolderId });
+                var data = new StringBuilder(header, 0, header.Length - 1, header.Length + 4096);
+                data.Append(",\"records\":[");
+                for (int i = 0; i < state.records.Count; i++)
+                {
+                    NotebookRecord record = state.records[i];
+                    string value;
+                    if (!savedRecords.TryGetValue(record, out value))
+                        savedRecords[record] = value = Serialize(record);
+                    if (i > 0) data.Append(',');
+                    data.Append(value);
+                }
+                ProgressFiles.Stage(statePath, data.Append("]}").ToString());
                 // Retain the legacy export but avoid rewriting an identical file.
                 string wrong = Serialize(GetWords(Notebooks.Wrong));
                 if (!File.Exists(legacyWrongPath) || File.ReadAllText(legacyWrongPath, Encoding.UTF8) != wrong)

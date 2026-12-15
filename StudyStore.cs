@@ -80,6 +80,15 @@ namespace EnglishDictationTool
         public int manualBackupKey { get; set; }
         public Dictionary<string, int> defaultBookCounts { get; set; }
 
+        internal static bool UsesAnswerCharacter(int value)
+        {
+            var key = (System.Windows.Forms.Keys)value;
+            if ((key & System.Windows.Forms.Keys.Modifiers) != 0) return false;
+            return value == 32 || (value >= 48 && value <= 57) || (value >= 65 && value <= 90)
+                || (value >= 96 && value <= 111) || (value >= 186 && value <= 192)
+                || (value >= 219 && value <= 226);
+        }
+
         public static StudySettings Defaults()
         {
             return new StudySettings
@@ -109,7 +118,7 @@ namespace EnglishDictationTool
                 exampleCorrectTarget = 0, dictationCorrectTarget = 0, spellingCorrectTarget = 3,
                 backupBeforeManualEnd = true, timerEnabled = true, timerPrecision = "minute",
                 pauseKey = (int)System.Windows.Forms.Keys.Escape,
-                checkUpdatesOnStartup = true,
+                checkUpdatesOnStartup = false,
                 undoLimit = 5, autoBackupMinutes = 10, autoBackupKeep = 6,
                 reviewDays = new[] { 1, 3, 7, 14 },
                 previewKey = (int)System.Windows.Forms.Keys.Enter,
@@ -204,6 +213,12 @@ namespace EnglishDictationTool
 
     internal sealed class StudyUndo
     {
+        // Only the selected list and one learning record may be rewound. The
+        // two JSON strings below are for pre-2.0 snapshots read from disk.
+        public StudyList listBefore { get; set; }
+        public NotebookRecord recordBefore { get; set; }
+        public List<WordEntry> recentBefore { get; set; }
+        public Dictionary<string, bool> masteredBefore { get; set; }
         public string stateBefore { get; set; }
         public string notebooksBefore { get; set; }
         public string learningAfter { get; set; }
@@ -241,6 +256,31 @@ namespace EnglishDictationTool
         public List<StudyList> lists { get; set; }
         public List<WordEntry> priorityWords { get; set; }
         public List<StudyUndo> undo { get; set; }
+        public List<StudyUndo> undoV2 { get; set; }
+
+        internal static bool Readable(StudyState saved)
+        {
+            if (saved == null || saved.version != 1 || saved.settings == null || saved.words == null
+                || saved.lists == null || saved.priorityWords == null || saved.undo == null
+                || (saved.undoV2 != null && saved.undo.Count != 0)) return false;
+            if (saved.lists.Any(x => x == null || string.IsNullOrWhiteSpace(x.id)
+                || x.id.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || x.id == "." || x.id == "..")
+                || saved.lists.GroupBy(x => x.id, StringComparer.OrdinalIgnoreCase).Any(x => x.Count() > 1)) return false;
+            return (saved.undoV2 ?? saved.undo).All(x => x != null && (x.listBefore == null
+                || (x.listBefore.id == x.listId && x.recentBefore != null && x.word != null
+                    && x.listBefore.tasks != null && x.listBefore.items != null && x.listBefore.retries != null)));
+        }
+
+        internal StudyState ForDisk()
+        {
+            // A 1.x reader restores entire snapshots. Never expose a partial
+            // undo frame to that reader, even during a downgrade.
+            if (!undo.Any(x => x.listBefore != null)) return this;
+            StudyState copy = (StudyState)MemberwiseClone();
+            copy.undoV2 = undo;
+            copy.undo = new List<StudyUndo>();
+            return copy;
+        }
         public string activeListId { get; set; }
     }
 
@@ -268,14 +308,18 @@ namespace EnglishDictationTool
                 "preserve-archived-progress-v1.4.0.flag"));
             if (File.Exists(statePath))
             {
-                string stateJson = File.ReadAllText(statePath, Encoding.UTF8);
+                string stateJson = File.ReadAllText(statePath, new UTF8Encoding(false, true));
                 state = Deserialize<StudyState>(stateJson);
-                if (state == null || state.version != 1 || state.settings == null || state.words == null
-                    || state.lists == null || state.priorityWords == null || state.undo == null)
-                    throw new InvalidDataException("学习状态文件无效，未覆盖数据。请从备份恢复。");
+                if (!StudyState.Readable(state))
+                    throw new InvalidDataException("学习状态或撤销记录无效，未覆盖数据。请核对备份。");
+                if (state.undoV2 != null)
+                {
+                    state.undo = state.undoV2;
+                    state.undoV2 = null;
+                }
                 if (stateJson.IndexOf("\"exampleFirstLetterHints\"", StringComparison.Ordinal) < 0)
                     state.settings.exampleFirstLetterHints = true;
-                if (state.settings.exampleHintKey == 0)
+                if (state.settings.exampleHintKey == 0 || StudySettings.UsesAnswerCharacter(state.settings.exampleHintKey))
                     state.settings.exampleHintKey = (int)System.Windows.Forms.Keys.Enter;
                 if (state.settings.previousPageKey == 0)
                     state.settings.previousPageKey = (int)(System.Windows.Forms.Keys.Shift
@@ -306,10 +350,12 @@ namespace EnglishDictationTool
                 if (stateJson.IndexOf("\"timerEnabled\"", StringComparison.Ordinal) < 0)
                     state.settings.timerEnabled = true;
                 if (stateJson.IndexOf("\"checkUpdatesOnStartup\"", StringComparison.Ordinal) < 0)
-                    state.settings.checkUpdatesOnStartup = true;
+                    state.settings.checkUpdatesOnStartup = false;
                 int legacyPauseKey = (int)(System.Windows.Forms.Keys.Control
                     | System.Windows.Forms.Keys.Shift | System.Windows.Forms.Keys.P);
-                if (state.settings.pauseKey == 0 || state.settings.pauseKey == legacyPauseKey)
+                if (state.settings.pauseKey == 0 || state.settings.pauseKey == legacyPauseKey
+                    || StudySettings.UsesAnswerCharacter(state.settings.pauseKey)
+                    || state.settings.pauseKey == (int)System.Windows.Forms.Keys.Enter)
                 {
                     state.settings.pauseKey = (int)System.Windows.Forms.Keys.Escape;
                     settingsMigrated = true;
@@ -317,6 +363,8 @@ namespace EnglishDictationTool
                 NormalizeSettings(state.settings);
                 legacyTaskCounts = stateJson.IndexOf("\"notebookCounted\"",
                     StringComparison.Ordinal) < 0;
+                bool missingPreviewIndex = stateJson.IndexOf("\"pausedPreviewReviewIndex\"", StringComparison.Ordinal) < 0;
+                bool missingQuizIndex = stateJson.IndexOf("\"pausedQuizReviewIndex\"", StringComparison.Ordinal) < 0;
                 foreach (StudyList list in state.lists)
                 {
                     if (list.items == null) list.items = new List<StudyItem>();
@@ -326,9 +374,9 @@ namespace EnglishDictationTool
                     if (string.IsNullOrWhiteSpace(list.lastActiveStudyDate))
                         list.lastActiveStudyDate = list.studyDate;
                     if (list.questionOrderSeed == 0) list.questionOrderSeed = StableHash(list.id);
-                    if (stateJson.IndexOf("\"pausedPreviewReviewIndex\"", StringComparison.Ordinal) < 0)
+                    if (missingPreviewIndex)
                         list.pausedPreviewReviewIndex = -1;
-                    if (stateJson.IndexOf("\"pausedQuizReviewIndex\"", StringComparison.Ordinal) < 0)
+                    if (missingQuizIndex)
                         list.pausedQuizReviewIndex = -1;
                     if (list.history != null) continue;
                     list.history = new List<StudyTask>();
@@ -339,6 +387,9 @@ namespace EnglishDictationTool
             }
             else
             {
+                string existing = Path.Combine(root, "study_lists");
+                if (Directory.Exists(existing) && Directory.EnumerateFiles(existing, "*.json").Any())
+                    throw new InvalidDataException("检测到已有学习列表，但找不到 study_state.json。已停止新建，请从备份恢复。");
                 state = new StudyState
                 {
                     version = 1, settings = StudySettings.Defaults(),
@@ -349,8 +400,8 @@ namespace EnglishDictationTool
                 Save();
             }
             if (legacyTaskCounts) MarkExistingHistoryCounted(state);
-            if ((!preserveExistingProgress && NormalizeDuplicateWords(state))
-                || legacyTaskCounts || settingsMigrated)
+            if (!preserveExistingProgress &&
+                (NormalizeDuplicateWords(state) || legacyTaskCounts || settingsMigrated))
             {
                 foreach (StudyList list in state.lists.Where(x => x.status == "active"
                     && x.phase == "quiz")) RebuildPendingTasks(list);
@@ -359,7 +410,8 @@ namespace EnglishDictationTool
             // A protected formal upgrade must not silently reopen archived lists or
             // rearrange the current new-word pool. The deployment policy is local to
             // this installation; isolated repair fixtures retain their original behavior.
-            if (!preserveExistingProgress && RestoreIncorrectlySettledReviews()) Save();
+            if (preserveExistingProgress) return;
+            if (RestoreIncorrectlySettledReviews()) Save();
             bool filledSources = false;
             foreach (StudyList list in state.lists)
                 foreach (StudyItem item in list.items ?? new List<StudyItem>())
@@ -588,6 +640,11 @@ namespace EnglishDictationTool
         public StudySettings Settings { get { return state.settings; } }
         public void UpdateSettings(StudySettings settings)
         {
+            SaveTogether(delegate { UpdateSettingsCore(settings); });
+        }
+
+        private void UpdateSettingsCore(StudySettings settings)
+        {
             StudySettings previous = state.settings;
             Dictionary<string, bool> rebuild = new Dictionary<string, bool>
             {
@@ -606,6 +663,7 @@ namespace EnglishDictationTool
                     StudyTask before = list.tasks != null && list.taskCursor >= 0
                         && list.taskCursor < list.tasks.Count ? list.tasks[list.taskCursor] : null;
                     RebuildPendingTasks(list);
+                    state.undo.RemoveAll(frame => frame.listId == list.id);
                     StudyTask after = list.tasks != null && list.taskCursor >= 0
                         && list.taskCursor < list.tasks.Count ? list.tasks[list.taskCursor] : null;
                     if (!SamePendingTask(before, after))
@@ -657,12 +715,14 @@ namespace EnglishDictationTool
             get
             {
                 StudyUndo top = state.undo.LastOrDefault();
-                if (top == null || top.mode == "legacy" || string.IsNullOrEmpty(top.listId)
+                if (top == null || top.mode == "legacy" || top.learningAfter == null || string.IsNullOrEmpty(top.listId)
                     || (Active != null && Active.id != top.listId)) return 0;
                 return state.undo.AsEnumerable().Reverse().TakeWhile(x => x.listId == top.listId
-                    && x.mode != "legacy").Count();
+                    && x.mode != "legacy" && x.learningAfter != null).Count();
             }
         }
+
+        internal bool Interrupted { get { return ProgressFiles.IsInterrupted(root); } }
 
         public void SaveTogether(Action change) { ProgressFiles.Run(root, change); }
 
@@ -720,7 +780,7 @@ namespace EnglishDictationTool
                     && !state.settings.problemFreeSpelling))
                 throw new ArgumentException("所有学习部分各至少启用一种题型。");
             if (state.settings.defaultBookCounts == null) state.settings.defaultBookCounts = new Dictionary<string, int>();
-            if (state.settings.exampleHintKey == 0)
+            if (state.settings.exampleHintKey == 0 || StudySettings.UsesAnswerCharacter(state.settings.exampleHintKey))
                 state.settings.exampleHintKey = (int)System.Windows.Forms.Keys.Enter;
             if (state.settings.previousPageKey == 0)
                 state.settings.previousPageKey = (int)(System.Windows.Forms.Keys.Shift
@@ -800,9 +860,18 @@ namespace EnglishDictationTool
                             entry.word = DataLoader.MergeWordEntry(new[] { entry.word, word });
                             continue;
                         }
-                        if (!stored.TryGetValue(key, out entry))
-                            entry = new StudyWord { word = word, book = book, unit = unit,
-                                acceptedAnswers = new List<string>() };
+                        StudyWord saved;
+                        stored.TryGetValue(key, out saved);
+                        // A pool query must not mutate persisted words or accumulate
+                        // duplicate translations on each refresh of the home page.
+                        entry = new StudyWord {
+                            word = saved == null ? word : DataLoader.MergeWordEntry(new[] { saved.word, word }),
+                            book = book, unit = unit,
+                            firstExtractedAt = saved == null ? DateTime.MinValue : saved.firstExtractedAt,
+                            priorityAt = saved == null ? DateTime.MinValue : saved.priorityAt,
+                            acceptedAnswers = saved == null || saved.acceptedAnswers == null
+                                ? new List<string>() : new List<string>(saved.acceptedAnswers)
+                        };
                         seen.Add(key, entry);
                         result.Add(entry);
                     }
@@ -814,6 +883,10 @@ namespace EnglishDictationTool
         {
             foreach (StudyWord word in state.words.Where(x => string.Equals(x.book, oldName,
                 StringComparison.OrdinalIgnoreCase))) word.book = newName;
+            foreach (StudyList list in state.lists.Concat(state.undo.Select(x => x.listBefore)
+                .Where(x => x != null)))
+                foreach (StudyItem item in list.items.Where(x => string.Equals(x.sourceBook,
+                    oldName, StringComparison.OrdinalIgnoreCase))) item.sourceBook = newName;
             if (string.Equals(state.settings.examBook, oldName, StringComparison.OrdinalIgnoreCase))
                 state.settings.examBook = newName;
             if (string.Equals(state.settings.freeBook, oldName, StringComparison.OrdinalIgnoreCase))
@@ -840,17 +913,37 @@ namespace EnglishDictationTool
 
         public StudyWord FindWord(WordEntry word)
         {
-            return state.words.FirstOrDefault(x => x.word != null && x.word.Equals(word));
+            if (word == null) return null;
+            StudyWord exact = state.words.FirstOrDefault(x => x.word != null && x.word.Equals(word));
+            if (exact != null) return exact;
+            string key = DataLoader.WordKey(word);
+            return state.words.FirstOrDefault(x => x.word != null && DataLoader.WordKey(x.word) == key);
         }
 
         private StudyWord EnsureWord(StudyWord source)
         {
-            StudyWord known = FindWord(source.word);
+            string key = DataLoader.WordKey(source.word);
+            StudyWord known = state.words.FirstOrDefault(x => x.word != null
+                && string.Equals(x.book, source.book, StringComparison.OrdinalIgnoreCase)
+                && DataLoader.WordKey(x.word) == key);
             if (known != null) return known;
+            // Adding an accepted spelling before the first draw creates a
+            // bookless record. Bind it once, then keep each book independent.
+            known = state.words.FirstOrDefault(x => x.word != null && string.IsNullOrEmpty(x.book)
+                && DataLoader.WordKey(x.word) == key);
+            if (known != null)
+            {
+                known.book = source.book;
+                known.unit = source.unit;
+                known.word = DataLoader.MergeWordEntry(new[] { known.word, source.word });
+                return known;
+            }
+            StudyWord shared = FindWord(source.word);
             known = new StudyWord
             {
                 word = source.word, book = source.book, unit = source.unit,
-                acceptedAnswers = new List<string>()
+                acceptedAnswers = shared == null || shared.acceptedAnswers == null
+                    ? new List<string>() : new List<string>(shared.acceptedAnswers)
             };
             state.words.Add(known);
             return known;
@@ -902,7 +995,10 @@ namespace EnglishDictationTool
                 return IsCorrect(word, input);
             List<string> answers = (expectedAnswers ?? Enumerable.Empty<string>())
                 .Select(NormalizeAnswer).Where(x => x.Length > 0).ToList();
-            if (state.settings.fuzzyAnswers)
+            // A dictionary alias cannot replace an inflected form or an
+            // incomplete phrase selected by the sentence.
+            if (state.settings.fuzzyAnswers && word != null
+                && answers.Contains(NormalizeAnswer(word.english)))
             {
                 StudyWord record = FindWord(word);
                 if (record != null && record.acceptedAnswers != null)
@@ -1113,9 +1209,7 @@ namespace EnglishDictationTool
             StudyList list = ActiveFor(kind);
             if (list == null) return null;
             state.activeListId = list.id;
-            // Undo snapshots contain the whole study state. Keep them scoped to the
-            // selected module so switching between independent sessions cannot roll
-            // another module back accidentally.
+            // Undo is scoped to the selected module, including snapshots from 1.x.
             state.undo.RemoveAll(x => x.listId != list.id);
             if (list.phase == "quiz" && !list.paused) RebuildPendingTasks(list);
             Save();
@@ -1137,13 +1231,13 @@ namespace EnglishDictationTool
             SettleCrossDay(DateTime.Now);
             StudyList list = Active;
             if (list == null || list.phase != "preview") return;
-            if (CurrentPreview() == null) { PrepareTasks(list); Save(); return; }
+            if (CurrentPreview() == null) { PrepareTasks(list); SaveList(list); return; }
             if (list.items[list.previewCursor].carriedOver && !state.settings.carryOverPreview)
             { list.previewStage = 0; list.previewCursor++; }
             else if (list.previewStage < 2) list.previewStage++;
             else { list.previewStage = 0; list.previewCursor++; }
             if (CurrentPreview() == null) PrepareTasks(list);
-            Save();
+            SaveList(list);
         }
 
         private void PrepareTasks(StudyList list)
@@ -1233,8 +1327,11 @@ namespace EnglishDictationTool
             if (list != null && list.phase == "quiz")
             {
                 bool wasPaused = list.paused;
+                StudyTask before = list.tasks.Skip(list.taskCursor).FirstOrDefault();
                 RebuildPendingTasks(list);
-                list.paused = wasPaused;
+                state.undo.RemoveAll(frame => frame.listId == list.id);
+                if (!SamePendingTask(before, list.tasks.Skip(list.taskCursor).FirstOrDefault())) ClearTaskDraft(list);
+                list.paused = wasPaused && list.status == "active";
                 Save();
             }
         }
@@ -1304,16 +1401,17 @@ namespace EnglishDictationTool
             {
                 foreach (StudyItem item in released)
                 {
-                    StudyWord word = FindWord(item.word);
-                    if (word == null) word = EnsureWord(new StudyWord { word = item.word });
+                    StudyWord word = string.IsNullOrWhiteSpace(item.sourceBook) ? FindWord(item.word) : null;
+                    if (word == null) word = EnsureWord(new StudyWord { word = item.word,
+                        book = item.sourceBook, unit = item.sourceUnit });
                     word.firstExtractedAt = DateTime.MinValue;
                     word.priorityAt = DateTime.MinValue;
                     state.priorityWords.RemoveAll(x => DataLoader.WordKey(x)
                         == DataLoader.WordKey(item.word));
                 }
                 list.items = kept;
-                list.history = (list.history ?? new List<StudyTask>()).Where(x =>
-                    !released.Any(item => item.word.Equals(x.word))).ToList();
+                // Returning an unfinished word to the pool changes eligibility
+                // for the next draw, never the answers already submitted.
             }
             // Historical-list review is a reusable fixed list, while problem
             // review is a disposable selection over persistent notebooks. Both
@@ -1331,6 +1429,13 @@ namespace EnglishDictationTool
             return new StudyEndResult { kind = kind, kept = kept.Count, released = released.Count };
         }
 
+        private static void ClearTaskDraft(StudyList list)
+        {
+            list.pausedInput = string.Empty;
+            list.pausedRevealStage = 0;
+            list.pausedQuizReviewIndex = -1;
+        }
+
         public StudyTask CurrentTask()
         {
             SettleCrossDay(DateTime.Now);
@@ -1345,6 +1450,7 @@ namespace EnglishDictationTool
                     {
                         StudyItem item = list.items.First(x => x.word.Equals(task.word));
                         item.mastered = true;
+                        ClearTaskDraft(list);
                         list.taskCursor++;
                         continue;
                     }
@@ -1354,7 +1460,7 @@ namespace EnglishDictationTool
                 if (list.retries.Count == 0)
                 {
                     Finish(list);
-                    Save();
+                    SaveList(list);
                     return null;
                 }
                 list.tasks = list.retries;
@@ -1374,8 +1480,9 @@ namespace EnglishDictationTool
             task.notebookCounted = true;
             task.answeredAt = DateTime.Now;
             Active.history.Add(CopyHistoryTask(task));
+            ClearTaskDraft(Active);
             Active.taskCursor++;
-            Save();
+            SaveList(Active);
             return "该单词暂时没有例句";
         }
 
@@ -1445,9 +1552,10 @@ namespace EnglishDictationTool
                 notebooks.RecordProblemReviewActivity(task.word, correct, completed, now);
             }
             if (undo != null) undo.learningAfter = notebooks.LearningStamp(task.word);
+            ClearTaskDraft(list);
             list.taskCursor++;
             CurrentTask();
-            Save();
+            SaveList(list);
             return result;
         }
 
@@ -1482,6 +1590,7 @@ namespace EnglishDictationTool
                 question.answeredAt = now;
                 list.history.Add(CopyHistoryTask(question));
                 list.retries.RemoveAll(x => x.word.Equals(word));
+                ClearTaskDraft(list);
                 list.taskCursor++;
                 CurrentTask();
             }
@@ -1521,7 +1630,7 @@ namespace EnglishDictationTool
             list.pausedPreviewReviewIndex = previewReviewIndex;
             list.pausedQuizReviewIndex = quizReviewIndex;
             list.paused = paused;
-            Save();
+            SaveList(list);
         }
 
         public void AddActiveMilliseconds(string listId, long milliseconds)
@@ -1530,7 +1639,7 @@ namespace EnglishDictationTool
             StudyList list = state.lists.FirstOrDefault(x => x.id == listId);
             if (list == null) return;
             list.activeMilliseconds = Math.Max(0, list.activeMilliseconds + milliseconds);
-            Save();
+            SaveList(list);
         }
 
         public void ClearPause(string listId)
@@ -1538,7 +1647,7 @@ namespace EnglishDictationTool
             StudyList list = state.lists.FirstOrDefault(x => x.id == listId && x.status == "active");
             if (list == null) return;
             list.paused = false;
-            Save();
+            SaveList(list);
         }
 
         private StudyTask CreateTask(WordEntry word, string mode, bool replay = false, int attempt = 0)
@@ -1669,18 +1778,32 @@ namespace EnglishDictationTool
         private StudyUndo RecordUndo(WordEntry word, string mode)
         {
             if (state.settings.undoLimit <= 0) return null;
-            List<StudyUndo> prior = state.undo;
-            string snapshot;
-            state.undo = new List<StudyUndo>();
-            try { snapshot = Serialize(state); }
-            finally { state.undo = prior; }
-            state.undo.Add(new StudyUndo
+            var frame = new StudyUndo
             {
-                stateBefore = snapshot, notebooksBefore = notebooks.Snapshot(),
+                listBefore = Deserialize<StudyList>(Serialize(Active)),
+                recordBefore = notebooks.CopyRecord(word),
+                recentBefore = new List<WordEntry>(notebooks.RecentWords),
                 word = word, mode = mode, listId = state.activeListId
-            });
+            };
+            if (mode.StartsWith("master:", StringComparison.Ordinal))
+            {
+                frame.masteredBefore = new Dictionary<string, bool>();
+                foreach (StudyList other in state.lists.Where(x => x.id != frame.listId))
+                {
+                    StudyItem item = other.items.FirstOrDefault(x => x.word.Equals(word));
+                    if (item != null) frame.masteredBefore.Add(other.id, item.mastered);
+                }
+            }
+            state.undo.Add(frame);
             if (state.undo.Count > state.settings.undoLimit) state.undo.RemoveAt(0);
             return state.undo.Last();
+        }
+
+        private void RestoreLearning(StudyUndo frame)
+        {
+            if (frame.listBefore != null)
+                notebooks.RestoreLearningRecord(frame.word, frame.recordBefore, frame.recentBefore);
+            else notebooks.RestoreOneFromSnapshot(frame.word, frame.notebooksBefore);
         }
 
         public WordEntry Undo()
@@ -1692,16 +1815,16 @@ namespace EnglishDictationTool
         {
             if (UndoCount == 0) return null;
             StudyUndo frame = state.undo[state.undo.Count - 1];
-            if (frame.learningAfter != null && notebooks.LearningStamp(frame.word) != frame.learningAfter)
-                return null;
+            if (notebooks.LearningStamp(frame.word) != frame.learningAfter) return null;
+            StudyState before = frame.listBefore == null ? Deserialize<StudyState>(frame.stateBefore) : null;
+            StudyList target = frame.listBefore ?? before.lists.FirstOrDefault(x => x.id == frame.listId);
+            if (target == null) return null;
             StudyList settled = state.lists.FirstOrDefault(x => x.id == frame.listId && x.status == "settled");
             if (settled != null)
             {
                 // Crossing the 04:01 boundary is irreversible for list membership: undo may
                 // restore the word, but it must never reopen yesterday's unfinished session.
-                StudyState older = Deserialize<StudyState>(frame.stateBefore);
-                StudyList oldList = older.lists.FirstOrDefault(x => x.id == frame.listId);
-                StudyItem prior = oldList == null ? null : oldList.items.FirstOrDefault(x => x.word.Equals(frame.word));
+                StudyItem prior = target.items.FirstOrDefault(x => x.word.Equals(frame.word));
                 StudyItem item = settled.items.FirstOrDefault(x => x.word.Equals(frame.word));
                 if (prior != null && item != null)
                 {
@@ -1719,29 +1842,33 @@ namespace EnglishDictationTool
                     }
                 }
                 state.undo.RemoveAt(state.undo.Count - 1);
-                notebooks.RestoreOneFromSnapshot(frame.word, frame.notebooksBefore);
+                RestoreLearning(frame);
                 Save();
                 return frame.word;
             }
             StudyList after = state.lists.FirstOrDefault(x => x.id == frame.listId);
             if (after == null || (after.status != "active" && after.status != "completed")) return null;
-            StudyState before = Deserialize<StudyState>(frame.stateBefore);
-            StudyList target = before.lists.FirstOrDefault(x => x.id == frame.listId);
-            if (target == null) return null;
             StudyTask current = after.phase == "quiz" ? after.tasks.Skip(after.taskCursor).FirstOrDefault() : null;
             StudyItem preview = after.phase == "preview" ? CurrentPreview() : null;
 
-            notebooks.RestoreOneFromSnapshot(frame.word, frame.notebooksBefore);
+            RestoreLearning(frame);
             if (frame.mode.StartsWith("master:", StringComparison.Ordinal))
             {
                 // Mastering affects matching items in all lists. Restore only those flags.
                 foreach (StudyList other in state.lists.Where(x => x.id != target.id))
                 {
-                    StudyList old = before.lists.FirstOrDefault(x => x.id == other.id);
-                    StudyItem item = old == null ? null : old.items.FirstOrDefault(x => x.word.Equals(frame.word));
-                    if (item != null)
-                        foreach (StudyItem match in other.items.Where(x => x.word.Equals(frame.word)))
-                            match.mastered = item.mastered;
+                    bool mastered;
+                    if (before != null)
+                    {
+                        StudyList old = before.lists.FirstOrDefault(x => x.id == other.id);
+                        StudyItem item = old == null ? null : old.items.FirstOrDefault(x => x.word.Equals(frame.word));
+                        if (item == null) continue;
+                        mastered = item.mastered;
+                    }
+                    else if (frame.masteredBefore == null ||
+                        !frame.masteredBefore.TryGetValue(other.id, out mastered)) continue;
+                    foreach (StudyItem match in other.items.Where(x => x.word.Equals(frame.word)))
+                        match.mastered = mastered;
                 }
             }
             if (after.phase == "quiz" && target.phase == "preview")
@@ -1791,10 +1918,12 @@ namespace EnglishDictationTool
             target.pausedInput = string.Empty;
             target.pausedRevealStage = 0;
             target.pausedPreviewReviewIndex = target.pausedQuizReviewIndex = -1;
+            savedLists.Remove(after);
             state.lists[state.lists.IndexOf(after)] = target;
             state.activeListId = target.id;
             state.undo.RemoveAt(state.undo.Count - 1);
-            Save();
+            if (frame.mode.StartsWith("master:", StringComparison.Ordinal)) Save();
+            else SaveList(target);
             return frame.word;
         }
 
@@ -1934,20 +2063,57 @@ namespace EnglishDictationTool
             if (state.activeListId == list.id) state.activeListId = null;
         }
 
+        // Keep the 1.x JSON layout. During an answer only one list changes.
+        // A full save (settings, mastery, edits, imports) drops every cached value.
+        private readonly Dictionary<StudyList, string> savedLists = new Dictionary<StudyList, string>();
+        private string savedWords;
+
         public void Save()
+        {
+            savedLists.Clear();
+            savedWords = null;
+            QueueSave();
+        }
+
+        internal void SaveList(StudyList changed)
+        {
+            if (changed == null) { Save(); return; }
+            savedLists.Remove(changed);
+            QueueSave();
+        }
+
+        private void QueueSave()
         {
             ProgressFiles.Save(root, this, delegate
             {
-                ProgressFiles.Stage(statePath, Serialize(state));
+                StudyState disk = state.ForDisk();
+                var json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+                if (savedWords == null) savedWords = json.Serialize(disk.words);
+                var content = new StringBuilder(savedWords.Length + 4096);
+                content.Append("{\"version\":").Append(json.Serialize(disk.version));
+                content.Append(",\"settings\":"); json.Serialize(disk.settings, content);
+                content.Append(",\"words\":").Append(savedWords);
+                content.Append(",\"lists\":[");
                 string folder = Path.Combine(root, "study_lists");
                 Directory.CreateDirectory(folder);
-                foreach (StudyList list in state.lists.Where(x => x.kind == "new"))
+                for (int i = 0; i < disk.lists.Count; i++)
                 {
+                    StudyList list = disk.lists[i];
+                    string value;
+                    bool changed = !savedLists.TryGetValue(list, out value);
+                    if (changed) savedLists[list] = value = json.Serialize(list);
+                    if (i != 0) content.Append(',');
+                    content.Append(value);
+                    if (list.kind != "new") continue;
                     string path = Path.Combine(folder, list.id + ".json");
-                    string content = Serialize(list);
-                    if (!File.Exists(path) || File.ReadAllText(path, Encoding.UTF8) != content)
-                        ProgressFiles.Stage(path, content);
+                    if (!File.Exists(path) || (changed && File.ReadAllText(path, Encoding.UTF8) != value))
+                        ProgressFiles.Stage(path, value);
                 }
+                content.Append("],\"priorityWords\":"); json.Serialize(disk.priorityWords, content);
+                content.Append(",\"undo\":"); json.Serialize(disk.undo, content);
+                content.Append(",\"undoV2\":"); json.Serialize(disk.undoV2, content);
+                content.Append(",\"activeListId\":"); json.Serialize(disk.activeListId, content);
+                ProgressFiles.Stage(statePath, content.Append('}').ToString());
             }, delegate { if (Changed != null) Changed(this, EventArgs.Empty); });
         }
 

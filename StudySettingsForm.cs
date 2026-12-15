@@ -767,6 +767,9 @@ namespace EnglishDictationTool
                 int speechValue = (int)speechReplayKey.Tag;
                 int[] exclusiveKeys = { previousPageValue, nextPageValue, favoriteValue, masteryValue,
                     undoValue, backupValue, pauseValue, speechValue };
+                if (StudySettings.UsesAnswerCharacter(pauseValue) || StudySettings.UsesAnswerCharacter(exampleValue)
+                    || pauseValue == (int)Keys.Enter)
+                    throw new InvalidOperationException("暂停和例句提示不能占用输入用的字母、数字、标点或空格。建议使用 Esc 暂停、Enter 提示。");
                 if (exclusiveKeys.Distinct().Count() != exclusiveKeys.Length
                     || exclusiveKeys.Contains(previewValue) || exclusiveKeys.Contains(exampleValue))
                     throw new InvalidOperationException("快捷键有冲突，请为不同操作设置不同的按键。");
@@ -934,6 +937,8 @@ namespace EnglishDictationTool
         {
             try
             {
+                var main = Owner as MainForm;
+                if (main != null) main.SaveForBackup();
                 BackupInfo info = backups.Create(true, store.Settings.autoBackupKeep);
                 RefreshBackups();
                 MessageBox.Show(this, "手动备份已完成：\n" + info.path, "备份成功");
@@ -945,8 +950,10 @@ namespace EnglishDictationTool
         {
             BackupInfo selected = SelectedBackup();
             if (selected == null) return;
-            if (MessageBox.Show(this, "将关闭程序，并把所选备份恢复到项目；恢复前会另存当前状态。继续吗？",
-                "确认恢复", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+            if (MessageBox.Show(this, "将恢复到 " + selected.createdAt.ToString("yyyy-MM-dd HH:mm:ss")
+                + " 的程序和学习记录。退出后会另存一份当前状态。继续吗？",
+                "确认恢复", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             try { backups.BeginRestore(selected.path); }
             catch (Exception error) { MessageBox.Show(this, error.Message, "恢复失败"); }
         }
@@ -960,7 +967,8 @@ namespace EnglishDictationTool
                 MessageBox.Show(this, "只能在此手动清理手动备份。", "提示"); return;
             }
             if (MessageBox.Show(this, "确定删除这份手动备份？此操作无法从程序内撤销。",
-                "清理备份", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+                "清理备份", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             try { backups.DeleteManual(selected.path); RefreshBackups(); }
             catch (Exception error) { MessageBox.Show(this, error.Message, "删除失败"); }
         }

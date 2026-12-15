@@ -110,7 +110,7 @@ namespace EnglishDictationTool
         {
             if (save == null) return;
             int x = RightX + 20, w = Side - 40, y = TopY;
-            int step = Math.Min(83, (Body - 150) / 4);
+            int step = Math.Max(77, Math.Min(86, (Body - 132) / 4));
             goal.SetBounds(x, y + 53, w, 36);
             book.SetBounds(x, y + 53 + step, w, 36);
             exam.SetBounds(x, y + 53 + step * 2, w, 36);
@@ -230,7 +230,7 @@ namespace EnglishDictationTool
             string message = !book.Enabled ? "导入词书后可估算考前任务。" :
                 ExamPace.Describe(today,exam.Checked ? exam.Value.Date : (DateTime?)null,remaining);
             var text = new Rectangle(goal.Left,exam.Bottom+14,goal.Width,Math.Max(42,cancel.Top-exam.Bottom-24));
-            TextRenderer.DrawText(g, message + "\n\n不改变日常抽取配额。", Font,
+            TextRenderer.DrawText(g, message + (text.Height < 110 ? "\n" : "\n\n") + "不改变日常抽取配额。", Font,
                 text, muted, TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
         }
     }

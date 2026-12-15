@@ -13,7 +13,7 @@ using System.Windows.Forms;
 namespace EnglishDictationTool
 {
     // Only included by build.ps1 -StabilityTests. Never open an installed project.
-    internal static class StabilityTests
+    internal static partial class StabilityTests
     {
         private static readonly string root = AppDomain.CurrentDomain.BaseDirectory;
         private static readonly BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
@@ -56,7 +56,8 @@ namespace EnglishDictationTool
                         "book,书,Read a [[book]].,n.\r\n", new UTF8Encoding(false));
                     var p = new PronunciationStore(root);
                     p.Settings.enabled = false; p.Save(p.Settings);
-                    if (args.Contains("preview")) Preview();
+                    if (args.Contains("archives")) Archives();
+                    else if (args.Contains("preview")) Preview();
                     else if (args.Contains("phrases")) PhraseTests.Run(Path.Combine(root, "phrases"));
                     else if (args.Contains("bench")) Bench();
                     else if (args.Contains("soak")) Soak();
@@ -378,6 +379,7 @@ namespace EnglishDictationTool
             WordbookStudioTests.Run(root);
             Check(true,"WordbookStudio module");
             Goals();
+            BackupRecoveryTests.Run(root);
             Recovery();
             FreePractice();
             UndoLimits();
@@ -517,8 +519,14 @@ namespace EnglishDictationTool
             Check(File.ReadAllText(daily) == "old-a" && File.ReadAllText(notebook) == "old-b",
                 "interruption before commit preserves both original files");
 
+            bool staleWrite = false;
+            try { ProgressFiles.Save(dir, new object(), delegate { ProgressFiles.Stage(daily, "stale"); }, null); }
+            catch (IOException) { staleWrite = true; }
+            Check(staleWrite && File.ReadAllText(daily) == "old-a",
+                "failed action prevents a later partial close-time write");
+            using (ProgressFiles.OpenSession(dir)) { ProgressFiles.Recover(dir); }
             // Force Replace to fail on the second file after the first was published.
-            using (File.Open(notebook, FileMode.Open, FileAccess.Read, FileShare.None))
+            using (File.Open(notebook, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
                 try
                 {
@@ -539,6 +547,12 @@ namespace EnglishDictationTool
             try { ProgressFiles.Recover(dir); } catch (InvalidDataException) { detected = true; }
             Check(detected && File.ReadAllText(notebook) == "old-b", "corrupt staged record blocked");
             File.WriteAllText(part, "new-b", new UTF8Encoding(false));
+            File.WriteAllText(notebook, "newer-from-another-client",new UTF8Encoding(false));
+            detected = false;
+            try { ProgressFiles.Recover(dir); } catch (InvalidDataException) { detected = true; }
+            Check(detected && File.ReadAllText(notebook) == "newer-from-another-client"
+                && File.ReadAllText(part) == "new-b", "recovery retains both versions after a conflicting edit");
+            File.WriteAllText(notebook, "old-b",new UTF8Encoding(false));
             ProgressFiles.Recover(dir);
             ProgressFiles.Recover(dir);
             Check(File.ReadAllText(daily) == "new-a" && File.ReadAllText(notebook) == "new-b"

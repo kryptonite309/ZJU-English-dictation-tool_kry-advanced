@@ -75,6 +75,19 @@ namespace EnglishDictationTool
                 MessageBox.Show(this,"导入成功。可在新学或自由练习里选择新词书。","自建词库");
                 plan = SmartReview.Build(this.study, this.practice, this.notebooks, this.loader, DateTime.Now);
             });
+            var ongoing = practice.Drills == null ? null : practice.Drills.Current;
+            if (ongoing != null && ongoing.active && ongoing.engine != null && ongoing.engine.deck != null)
+            {
+                int total = ongoing.engine.deck.Count;
+                int number = Math.Min(total, ongoing.engine.currentIndex + 1);
+                AddLink("继续" + FreePracticeForm.Module(ongoing.kind),
+                    "第 " + number + " 题，共 " + total + " 题", RewardVisuals.Mint, delegate
+                    {
+                        Kind = "resume";
+                        DialogResult = DialogResult.OK;
+                        Close();
+                    });
+            }
             Arrange();
         }
 
@@ -102,7 +115,7 @@ namespace EnglishDictationTool
         private void Arrange()
         {
             if (links == null || links.Count == 0) return;
-            int spacing = 12;
+            int spacing = links.Count > 5 ? Math.Max(5, Math.Min(10, (ContentHeight - 306) / 5)) : 12;
             int h = Math.Max(50, Math.Min(117, (ContentHeight - (links.Count - 1) * spacing) / links.Count));
             for (int i = 0; i < links.Count; i++)
                 links[i].SetBounds(ClientSize.Width - Pad - LinkWidth, ContentTop + i * (h + spacing), LinkWidth, h);
@@ -204,10 +217,11 @@ namespace EnglishDictationTool
             RewardVisuals.Fill(g,id,10,Color.FromArgb(30,color));
             RewardVisuals.DrawText(g,key.ToString(),id,17,color,true);
             int left = id.Right + margin / 2 + 4;
-            RewardVisuals.DrawText(g, Text, new Rectangle(left,y-28,Width-left-12,31),
+            bool compact = Height < 65;
+            RewardVisuals.DrawText(g, Text, new Rectangle(left,y-(compact?23:28),Width-left-12,compact?24:31),
                 Math.Min(21, Height / 4 + 2), Theme.Text,true,TextFormatFlags.Left);
-            RewardVisuals.DrawText(g, note, new Rectangle(left,y+4,Width-left-10,23),
-                Width < 310 ? 12 : 15,RewardVisuals.Subtle,false,TextFormatFlags.Left);
+            RewardVisuals.DrawText(g, note, new Rectangle(left,y+(compact?1:4),Width-left-10,compact?20:23),
+                compact || Width < 310 ? 12 : 15,RewardVisuals.Subtle,false,TextFormatFlags.Left);
         }
     }
 }

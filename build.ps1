@@ -1,6 +1,7 @@
 ﻿param(
     [string]$OutputDirectory = "",
-    [switch]$StabilityTests
+    [switch]$StabilityTests,
+    [switch]$RegressionBuild
 )
 
 $ErrorActionPreference = "Stop"
@@ -45,11 +46,29 @@ $target = @("/target:winexe")
 if ($StabilityTests) {
     $outputFile = Join-Path $outputDirectoryPath "StabilityTests.exe"
     $target = @("/target:exe", "/main:EnglishDictationTool.StabilityTests",
+        "$sourceDirectory\V134Tests.cs",
         "$sourceDirectory\tests\StabilityTests.cs",
         "$sourceDirectory\tests\SpellingCoachTests.cs",
         "$sourceDirectory\tests\SmartReviewTests.cs",
         "$sourceDirectory\tests\WordbookStudioTests.cs",
+        "$sourceDirectory\tests\BackupRecoveryTests.cs",
+        "$sourceDirectory\tests\ArchiveTests.cs",
         "$sourceDirectory\tests\PhraseTests.cs")
+}
+
+if ($RegressionBuild) {
+    if ($StabilityTests) { throw '请分别构建两种测试目标。' }
+    $target += @("/define:REGRESSION",
+        "$sourceDirectory\FavoriteFolderTests.cs",
+        "$sourceDirectory\NotebookTests.cs",
+        "$sourceDirectory\StudyTests.cs",
+        "$sourceDirectory\V120Tests.cs",
+        "$sourceDirectory\V131Tests.cs",
+        "$sourceDirectory\V134Tests.cs",
+        "$sourceDirectory\V135Tests.cs",
+        "$sourceDirectory\V136Tests.cs",
+        "$sourceDirectory\V137Tests.cs",
+        "$sourceDirectory\V140Tests.cs")
 }
 
 & $compiler `
@@ -74,6 +93,7 @@ if ($StabilityTests) {
     /reference:"$windowsFormsIntegration" `
     /reference:"$systemXaml" `
     @target `
+    "$sourceDirectory\AssemblyInfo.cs" `
     "$sourceDirectory\ProgressReview.cs" `
     "$sourceDirectory\LearningCenter.cs" `
     "$sourceDirectory\PracticeLaunch.cs" `
@@ -92,8 +112,6 @@ if ($StabilityTests) {
     "$sourceDirectory\NotebookStore.cs" `
     "$sourceDirectory\NotebookManagerForm.cs" `
     "$sourceDirectory\FavoriteForms.cs" `
-    "$sourceDirectory\FavoriteFolderTests.cs" `
-    "$sourceDirectory\NotebookTests.cs" `
     "$sourceDirectory\StudyStore.cs" `
     "$sourceDirectory\Appearance.cs" `
     "$sourceDirectory\AppearanceSettingsForm.cs" `
@@ -101,20 +119,12 @@ if ($StabilityTests) {
     "$sourceDirectory\StudyForms.cs" `
     "$sourceDirectory\BackupService.cs" `
     "$sourceDirectory\StudySettingsForm.cs" `
-    "$sourceDirectory\StudyTests.cs" `
     "$sourceDirectory\Pronunciation.cs" `
     "$sourceDirectory\LearningSupport.cs" `
     "$sourceDirectory\PracticeStore.cs" `
     "$sourceDirectory\StatisticsForm.cs" `
     "$sourceDirectory\UpdateService.cs" `
-    "$sourceDirectory\V120Tests.cs" `
-    "$sourceDirectory\SessionFeedback.cs" `
-    "$sourceDirectory\V131Tests.cs" `
-    "$sourceDirectory\V134Tests.cs" `
-    "$sourceDirectory\V135Tests.cs" `
-    "$sourceDirectory\V136Tests.cs" `
-    "$sourceDirectory\V137Tests.cs" `
-    "$sourceDirectory\V140Tests.cs"
+    "$sourceDirectory\SessionFeedback.cs"
 
 if ($LASTEXITCODE -ne 0) {
     throw "构建失败，退出代码: $LASTEXITCODE"

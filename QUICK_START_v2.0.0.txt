@@ -1,0 +1,35 @@
+﻿大英默写器 KRY 增强版 v2.0.0  |  初次使用
+
+1. 在 Windows 64 位系统上右键点击完整包，选择“全部解压”。选择一个可写的新文件夹。
+2. 打开解压后的文件夹，确认 main.exe 与 data 并排放置，双击 main.exe。
+3. 首次使用可先在自由练习中选择 book2 或 book3 的一个单元。听写使用系统本机英文语音。
+
+请保留整个程序文件夹。学习记录、个人词书和设置保存在本机，迁移前先关闭程序再完整复制。
+已有学习记录时请改用升级包。完整包不含个人记录和背景素材。
+
+运行需要 .NET Framework 4.8。如启动失败，请确认已完整解压，且词书位于 data\book2 和 data\book3。
+
+数据来源
+book2 和 book3 来自课程教材，供校内非商业学习交流，权利归相应权利人。
+词性映射取自 ECDICT，经精简和校对。项目地址 https://github.com/pangdahua/ECCEDICT
+
+MIT License
+Copyright (c) 2025 Linwei
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

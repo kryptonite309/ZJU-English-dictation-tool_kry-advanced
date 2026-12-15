@@ -76,7 +76,7 @@ namespace EnglishDictationTool
                     shade = 42, inherit = true };
             settings.prompts = new Dictionary<string, string>();
             settings.prompts["correct"] = "✓ 正确：{answer}";
-            settings.prompts["error"] = "✗ 错误；正确答案：{answer}";
+            settings.prompts["error"] = "正确答案  {answer}";
             settings.prompts["mastered"] = "已斩并移入已掌握：{word}";
             return settings;
         }

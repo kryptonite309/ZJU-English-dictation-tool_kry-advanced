@@ -92,7 +92,7 @@ public static class UpdateIntegrationProbe
             return json.Serialize(new { ok = true, liveTag = tag, zipName = name,
                 downloadedZipSha256 = Hash(zipPath), extractedExecutableSha256 = Hash(extracted),
                 probeCurrentVersion = Convert.ToString(updateType.GetField("CurrentVersion").GetRawConstantValue()),
-                note = "Fixed production source; only its CurrentVersion constant is lowered in this private QA build to exercise a newer live Release.",
+                note = "Runs the supplied older updater against the live Release in an isolated test directory.",
                 checks = checks });
         }
         catch (Exception error)

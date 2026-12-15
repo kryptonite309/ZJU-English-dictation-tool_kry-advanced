@@ -1,55 +1,69 @@
 # 大英默写器 KRY 增强版
 
-基于 [Lucent-Snow 的 ZJU 大英默写器](https://github.com/Lucent-Snow/ZJU-English-dictation-tool) 制作的 Windows 个人增强版，当前版本为 **v1.4.3**。增强版使用 C#、Windows Forms 和 WPF，面向 Windows x64，保留自由练习，并增加长期学习、复习和单词管理功能。本项目与原项目没有官方关联。
+**v2.0.0** 面向 Windows x64，支持从新词预习到错题复盘的离线练习。程序使用 C#、Windows Forms、WPF 和系统自带的 .NET Framework 组件。基于 [Lucent-Snow 的 ZJU 大英默写器](https://github.com/Lucent-Snow/ZJU-English-dictation-tool) 开发，与原项目没有官方关联。
 
-**更新修复提示**　v1.4.0 及更早版本的更新器存在附件解析问题，请从 [v1.4.3 发布页](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/tag/v1.4.3) 手动下载升级包，关闭程序后合并升级文件。保留原有学习记录和个人设置，完成这一次升级后再使用软件内更新。
+[下载完整包](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.0.0/ZJU-English-dictation-tool_kry-advanced-v2.0.0-full.zip) · [下载升级包](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.0.0/ZJU-English-dictation-tool_kry-advanced-v2.0.0-upgrade.zip) · [SHA-256 校验值](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.0.0/SHA256SUMS.txt) · [本版更新](RELEASE_NOTES_v2.0.0.md)
 
-## 下载与运行
+## 开始学习
 
-前往 [GitHub Releases](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/latest) 下载完整包，完整解压后运行 `main.exe`。请保持 `main.exe` 和 `data` 文件夹处于同一层，不要直接在压缩包里运行。
+**第一次使用** 请把完整包解压到可写的新文件夹，双击 `main.exe`。程序和 `data` 文件夹应在同一层。内含 book2 和 book3 共 32 个单元、1,550 条词条。完整包采用深色界面，省去视频壁纸。朗读与听写调用本机英语语音，缺少语音时可先用拼写和例句。
 
-程序使用 Windows 的 .NET Framework 4.x 组件。朗读和听写调用系统本机英语语音；缺少英语语音时，可以先关闭朗读或安装语音后再使用听写。
+**已有学习记录** 请先阅读下方的升级步骤，使用升级包或软件内更新。
 
-## 主要功能
+| 想做的事 | 操作 |
+| --- | --- |
+| 选学习模块 | 滚轮、上下键或点击箭头，再按 Enter 进入 |
+| 练习一组单词 | 选择新学、历史列表复习、错题复习或自由练习 |
+| 看例句提示 | 空着按 Enter 逐步查看提示，输入答案后按 Enter 直接提交 |
+| 查看目标、安排复习 | 按 Ctrl + J 打开学习中心，数字键进入相应页面 |
+| 收藏、撤销或暂停 | 默认使用 Ctrl + L、Ctrl + Z、Esc |
+| 只读回看、返回当前题 | 默认使用 Shift + Q、Shift + E |
+| 提前备份 | 按 Ctrl + Shift + B，或在设置中的备份页操作 |
 
-- 新学、历史列表复习、错题复习和自由练习分别保存进度，支持暂停、有效计时和只读回看。
-- 例句填空、听写、普通拼写可以组合并调整顺序，支持词形判定、分阶段提示和自定义可接受答案。
-- 错题本、易错本和已掌握单词本独立管理，单词只有手动执行“斩”才进入已掌握。
-- 多收藏夹支持新建、重命名和多重归属，默认按 `Ctrl+L` 收藏，自由练习可使用收藏词。
-- 历史复习支持手动多选列表，按选择顺序排列并去重；未完成的普通学习列表跨日后可继续或结束。
-- 错题复习支持公平抽取和独立的自由模式，题型与答错复现可分别设置。
-- 统计看板与学习日历展示学习记录，外部 CSV 可以用于添加词书和单元。
-- 主界面使用滚轮选择模块；各场景支持自定义字体、反馈文案、图片或循环视频背景，以及不影响文字显示的面板透明度。
-- 新手引导附着在真实操作界面上，支持回放；壁纸库可以复用素材、管理归属和清理未使用文件。
-- 提供撤销、手动及自动备份，以及带 SHA-256 校验的 GitHub 更新检查。
+### 判题和反馈
 
-功能变化详见 [v1.4.0 更新说明](RELEASE_NOTES_v1.4.0.md)，更新器修复详见 [v1.4.1 更新说明](RELEASE_NOTES_v1.4.1.md)，练习显示与提示修复详见 [v1.4.3 更新说明](RELEASE_NOTES_v1.4.3.md)。
+词组默认启用宽松判定，识别多余空格、常见标点、斜线选项、可省略成分与代词。仍需写出核心词并保持语序。单词拼写、手动别名和词组宽松判定分别处理，可在「设置 → 答题与归档」调整。
 
-## 升级
+| 词条或题目 | 可以接受 | 仍会提示检查 |
+| --- | --- | --- |
+| `dive into / in` | `dive into`、`dive in` | `in` |
+| `as far as sb. is concerned` | `as far as I’m concerned` | `as far as I is concerned` |
+| `(it's) no wonder (that)` | `no wonder`、`it is no wonder that` | `no` |
+| 例句要求 `dived in` | `DIVED IN!` | `dive in` |
 
-升级前先完全关闭程序，并备份原来的整个程序文件夹。
+答对、订正和连对都有即时反馈。每日目标默认是答对 20 个不同词，同一学习日跨模块去重，订正成功也计入。学习日按本机时间 04:01 切换。设置中可以调节词数、减少动效或修改字体、提示文字和壁纸。
 
-已有用户下载升级包后，将其中的 `main.exe` 和 `data/preserve-archived-progress-v1.4.0.flag` 合并到原目录。`data` 是合并，不能先删除旧目录。原有的 `study_state.json`、`notebook_state.json`、`practice_state.json`、词库和个人外观设置均应保留。不要用其他人的学习状态文件替换自己的记录。
+### 学习中心
 
-v1.4.0 及更早版本请先手动升级，不能依靠旧更新器下载这次修复。v1.4.3 采用以下固定资产名称。
+- **智能复习** 根据既有作答与复习间隔分题型给出建议。手动标记的已掌握状态优先。
+- **拼写复盘** 查看漏写、错写等原因，选择词条做拼写或例句巩固。两个入口共用一轮专项练习，普通自由练习独立保留。未完成时可从学习中心继续。
+- **学习足迹与目标** 按天查看最近 12 周的作答与首次正确率，设置每日目标。选择备考词书和考试日期可估算每天需要抽取的新词数。
+- **学习统计** 查看各模块作答、计时和历史列表。提前结束新学时，未完成词返还候选范围，保留已提交的答案。
+- **自建词库** 支持 TXT、CSV、XLSX 的本地预览，显示重复项与异常行。可新建词书、添加新单元或导出 CSV。单文件上限 8 MB，最多 10,000 行词条和 32 列。XLSX 读取首个可见工作表，含公式的行会跳过。
 
-```text
-ZJU-English-dictation-tool_kry-advanced-v1.4.3-full.zip
-ZJU-English-dictation-tool_kry-advanced-v1.4.3-upgrade.zip
-SHA256SUMS.txt
-```
+## 升级和保护记录
 
-完整包内置默认动态主题，升级包只携带程序和升级所需文件，不覆盖已有外观与壁纸。
+1. 退出原程序，将整个文件夹另存一份。为升级备份预留空间，尤其是使用视频壁纸时。
+2. v1.4.1 和 v1.4.3 可以从「设置 → 程序更新」检查更新。v1.4.0 及更早版本建议手动升级。新安装默认关闭启动联网检查，原有用户保留原设置。
+3. 手动升级时，先把升级包解压到临时目录，只把 `main.exe` 复制到原目录。原来的 `data`、学习记录、壁纸和备份全部保留。若缺少 `data/preserve-archived-progress-v1.4.0.flag`，从升级包补入即可。
+4. 从原目录启动。v2 首次检测到老记录时会先建立一份独立的手动备份。核对当前列表、草稿、收藏和学习统计。
 
-## 源码构建
+### 数据放在哪里
 
-在 Windows PowerShell 中进入仓库目录，运行下面的命令。构建脚本使用系统 C# 编译器、Windows Forms、WPF 和 `System.Speech`。
+| 本机路径 | 内容 |
+| --- | --- |
+| `study_state.json`、`study_lists/` | 学习设置、日常列表、答题历史、撤销快照与新学列表副本 |
+| `notebook_state.json`、`wrong_words.json` | 单词本、收藏夹和旧版错题导出 |
+| `practice_state.json`、`drill_state.json` | 自由与专项练习的题序、草稿、历史和撤销记录 |
+| `data/`、`appearance_images/` | 词库、保护标记和本地背景 |
+| `backups/manual/`、`backups/auto/` | 手动和自动备份，手动备份独立于自动轮换 |
+| `data/_progress-save/`、`backups/restore-pending.json` | 保存及恢复中断时的校验、续写信息 |
 
-```powershell
-.\build.ps1
-```
+每次保存会先写入临时文件和校验清单。中断后请使用同一新版程序重启。遇到校验失败、文件缺失或冲突，请保留整个目录并检查 `main-error.log`，不要删除暂存文件。尚未保存的实时键入可能因突然断电丢失，离开前可按 Esc 暂停。恢复备份时会先保存当前状态，再切换到所选版本。较早的备份尚无自由或专项练习文件时，现有对应文件会保留。
 
-默认输出在仓库内的 `_build/main.exe`。运行前，需在可执行程序同层放置仓库中的 `data` 目录。源码仓库不保存编译后的程序、动态壁纸或个人学习数据；可直接使用 Release 完整包获取可运行版本。
+回退前先完成待恢复的写入，并另存最新目录。旧版能读主要进度，但无法使用新版撤销栈、专项入口或新增设置，重新保存时可能丢失这些设置及撤销历史。请勿用早期快照覆盖更新的学习记录。
+
+[源码构建、测试与打包](DEVELOPMENT.md) · [历次更新](CHANGELOG.md)
 
 ## 来源与使用说明
 

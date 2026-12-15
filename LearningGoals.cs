@@ -78,6 +78,7 @@ namespace EnglishDictationTool
         private readonly Dictionary<StudyList, Cursor> cursors = new Dictionary<StudyList, Cursor>();
         private readonly Dictionary<DateTime, LearningDay> days = new Dictionary<DateTime, LearningDay>();
         private Cursor free = new Cursor();
+        private Cursor drills = new Cursor();
 
         public LearningLedger(StudyStore study, PracticeStore practice)
         {
@@ -89,15 +90,16 @@ namespace EnglishDictationTool
         {
             var lists = study.Lists;
             var attempts = practice == null ? null : practice.Attempts;
+            var extra = practice == null || practice.Drills == null ? null : practice.Drills.Attempts;
             int known = 0;
             foreach (StudyList list in lists)
             {
                 Cursor cursor;
                 if (cursors.TryGetValue(list, out cursor) && cursor.CanAppend(list.history)) known++;
             }
-            if (known != cursors.Count || !free.CanAppend(attempts))
+            if (known != cursors.Count || !free.CanAppend(attempts) || !drills.CanAppend(extra))
             {
-                cursors.Clear(); days.Clear(); free = new Cursor();
+                cursors.Clear(); days.Clear(); free = new Cursor(); drills = new Cursor();
             }
             foreach (StudyList list in lists)
             {
@@ -111,12 +113,15 @@ namespace EnglishDictationTool
                         task.correct, task.replay || task.attempt > 1);
                 });
             }
-            free.Append(attempts, delegate(PracticeAttempt attempt)
-            {
-                if (attempt == null) return;
-                Add(attempt.answeredAt, "free", StudyStore.NormalizeAnswer(attempt.word),
-                    attempt.correct, attempt.retry);
-            });
+            free.Append(attempts, AddPractice);
+            drills.Append(extra, AddPractice);
+        }
+
+        private void AddPractice(PracticeAttempt attempt)
+        {
+            if (attempt == null) return;
+            Add(attempt.answeredAt, "free", StudyStore.NormalizeAnswer(attempt.word),
+                attempt.correct, attempt.retry);
         }
 
         private void Add(DateTime time, string kind, string key, bool correct, bool retry)

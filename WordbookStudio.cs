@@ -567,14 +567,20 @@ namespace EnglishDictationTool
             return name;
         }
 
-        internal static string NewDestination(string dataRoot, string book, string unit)
+        internal static string ValidateBookName(string book)
         {
-            string root = LocalPath(dataRoot, true);
             book = DataName(book, "词书名称");
-            unit = DataName(unit, "单元名称");
             // BackupService excludes transient directories at the top level of data.
             if (book.StartsWith("_", StringComparison.Ordinal) || IgnoreCase.Equals(book, "tmp") || IgnoreCase.Equals(book, "source"))
                 throw new ArgumentException("词书名称不能以下划线开头，也不能使用 tmp 或 source。");
+            return book;
+        }
+
+        internal static string NewDestination(string dataRoot, string book, string unit)
+        {
+            string root = LocalPath(dataRoot, true);
+            book = ValidateBookName(book);
+            unit = DataName(unit, "单元名称");
             string directory = Path.Combine(root, book);
             if (File.Exists(directory) || Directory.Exists(directory))
                 throw new IOException("已存在同名词书或文件，请更换词书名称。");

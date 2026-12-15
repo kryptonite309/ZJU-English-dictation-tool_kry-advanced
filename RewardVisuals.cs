@@ -104,7 +104,9 @@ namespace EnglishDictationTool
             corrected = retry;
             milestone = run % 5 == 0;
             justReached = current.Reached && (prior == null || !prior.Reached || prior.Day != current.Day);
-            string first = justReached ? "今日目标达成" : corrected ? "订正成功" : milestone ? "一鼓作气" : "答对了";
+            string first = justReached && corrected ? "订正成功  ·  今日达标"
+                : justReached ? "今日目标达成" : corrected ? "订正成功"
+                : milestone ? "一鼓作气" : "答对了";
             result = first + (run > 1 ? "   ·   连对 " + run + " 题" : "");
             AccessibleName = result + "，" + current.Label;
             if (!reduceMotion && Visible) { clock.Restart(); timer.Start(); }
@@ -138,7 +140,7 @@ namespace EnglishDictationTool
             Color accent = justReached || milestone ? RewardVisuals.Gold : RewardVisuals.Mint;
             if (run > 0)
             {
-                int badgeWidth = Math.Min(Width / 2, (result.Length + 2) * px + 25);
+                int badgeWidth = Math.Min(Width * 43 / 100, (result.Length + 2) * px + 25);
                 RewardVisuals.Fill(g, new Rectangle(0, 1, badgeWidth, textHeight - 2), 10,
                     Color.FromArgb((int)(24 + pulse * 55), accent));
                 RewardVisuals.Check(g, 20, mid, Math.Min(11, mid - 2) + 2 * pulse, accent);
@@ -149,7 +151,7 @@ namespace EnglishDictationTool
                 px, RewardVisuals.Subtle, false, TextFormatFlags.Left);
             if (goal != null && Width >= 650)
             {
-                RewardVisuals.DrawText(g, goal.Label, new Rectangle(Width * 37 / 100, 0, Width * 35 / 100, textHeight),
+                RewardVisuals.DrawText(g, goal.Label, new Rectangle(Width * 43 / 100, 0, Width * 31 / 100, textHeight),
                     px - 1, goal.Reached ? RewardVisuals.Gold : RewardVisuals.Subtle, goal.Reached);
             }
             RewardVisuals.DrawText(g, n + " / " + total + "     " + (int)(fraction * 100) + "%",

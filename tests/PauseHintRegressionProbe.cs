@@ -56,7 +56,12 @@ internal static class PauseHintRegressionProbe
         {
             Call(main, "ToggleFreePause");
             Check((bool)Get(main, "freePaused"), name + " pause " + i);
-            Call(main, "ToggleFreePause");
+            // Speech is deliberately off in this fixture. Test the resume path
+            // after the voice availability check, without requiring an OS voice.
+            if ((string)Get(engine, "QuestionMode") == "dictation")
+                Call(main, "ResumeFreeDeck", false);
+            else Call(main, "ToggleFreePause");
+            Check(!(bool)Get(main, "freePaused"), name + " resume " + i);
         }
         Check(Signature(canvas) == before, name + " text and style survive repeated pause/resume");
         Check(input.Text == answer && (int)Get(main, "exampleRevealStage") == stage

@@ -11,7 +11,7 @@ namespace EnglishDictationTool
         {
             List<WordEntry> selected;
             string mode, kind;
-            using (var center = new LearningCenterForm(study, practice, notebooks, loader, ledger, appearance))
+            using (var center = new LearningCenterForm(study, regularPractice, notebooks, loader, ledger, appearance))
             {
                 DialogResult result = center.ShowDialog(this);
                 if (center.LibraryChanged) { PopulateBooks(); ApplyFreeSettingsControls(); }
@@ -21,24 +21,67 @@ namespace EnglishDictationTool
                 mode = center.Mode;
                 kind = center.Kind;
             }
+            var drill = regularPractice.Drills;
+            if (kind == "resume" || (drill.Current != null && drill.Current.active))
+            {
+                if (kind != "resume" && MessageBox.Show(this,
+                    "上次的专项练习还没结束，题目和草稿都已保留。现在继续上次的专项练习吗？",
+                    "继续专项练习", MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes) return;
+                SelectPractice(drill);
+                ShowPracticeWindow();
+                return;
+            }
             if (selected == null || selected.Count == 0) return;
-            // A drill uses the existing free-practice save slot. Never archive a live
-            // session implicitly or replace its draft, undo history or question order.
-            if (practice.Current != null && practice.Current.active && !ArchiveStaleProblemFreeSession())
-            {
-                if (MessageBox.Show(this, "当前有一轮自由练习尚未结束。专项练习也使用这个进度位。"
-                    + "\n\n现在返回原练习吗？完成或手动结束后，即可开始专项练习。",
-                    "已保留原练习", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
-                    OpenFreePracticeWindow();
-                return;
-            }
-            if (!engine.StartTargeted(selected, mode))
-            {
+            if (!PrepareDrill(selected, mode, kind))
                 ShowDarkDialog("没有可练习的题目", "选中的词已掌握，或缺少可用的例句填空。", false);
-                return;
-            }
+        }
+
+        private bool PrepareDrill(List<WordEntry> selected, string mode, string kind)
+        {
+            var drill = regularPractice.Drills;
+            if (drill.Current != null && drill.Current.active) return false;
+            // Validate the requested deck before touching the visible exercise.
+            var plan = new GameEngine(loader, notebooks);
+            if (!plan.StartTargeted(selected, mode)) return false;
+            SelectPractice(drill);
+            engine.RestoreState(plan.ExportState());
             ClearFreeSummary();
             BeginPreparedDeck(kind);
+            return true;
+        }
+
+        private void SelectPractice(PracticeStore destination)
+        {
+            if (practice == destination) return;
+            ProgressFiles.Run(projectRoot, delegate
+            {
+                if (practice.Current != null && practice.Current.active)
+                    practice.SavePosition(engine, freeHistoryIndex < 0 ? inputLine.Text : practice.Current.input,
+                        exampleRevealStage, freeDictationMeaningShown, true);
+                if (freeLearningTimer != null) freeLearningTimer.StopAndCommit();
+            });
+            if (freeLearningTimer != null) { freeLearningTimer.Dispose(); freeLearningTimer = null; }
+            freePronouncer.Stop();
+            ClearFreeSummary();
+            practice = destination;
+            freeHistoryIndex = -1;
+            freePaused = freeDictationTemporarilyDisabled = freeDictationMeaningShown = awaitingFreeSummary = false;
+            currentWord = lastFreeDictationSpoken = null;
+            exampleRevealStage = 0;
+            freeFeedback = null;
+            engine.RestoreState(new PracticeEngineSnapshot { deck = new List<WordEntry>() });
+            inputLine.Clear(); inputLine.Enabled = false;
+            freePauseOverlay.Visible = freeProgress.Visible = freePauseButton.Visible = false;
+            freeEndButton.Enabled = freeReplayButton.Enabled = freeNextButton.Enabled = false;
+            freeStartButton.Visible = true;
+            freePracticeWindow.SetModule("free");
+            freeProgress.ResetFeedback(ledger.Snapshot(DateTime.Now));
+            logArea.ClearContent();
+            AppendToLog("点击开始自由练习，可在练习设置中选择词书和题型。", "normal");
+            RestoreFreePracticeIfNeeded();
+            UpdateFreeHistoryButtons();
+            UpdateFreeFavoriteButton();
+            RefreshModeSelection();
         }
 
         private void BeginPreparedDeck(string kind)
@@ -47,7 +90,7 @@ namespace EnglishDictationTool
             freeHistoryIndex = -1; freeFeedback = null; freePaused = false;
             freeEndButton.Enabled = true;
             freePauseOverlay.Visible = false;
-            freePauseButton.Text = "暂停自由练习";
+            freePauseButton.Text = "暂停练习";
             freePauseButton.Visible = true; freeStartButton.Visible = false;
             freePracticeWindow.SetModule(kind);
             studyModeWheel.SelectMode("free");
@@ -57,7 +100,7 @@ namespace EnglishDictationTool
             logArea.ClearContent();
             inputLine.Enabled = true;
             AskNextQuestion();
-            OpenFreePracticeWindow();
+            ShowPracticeWindow();
         }
 
         protected override bool ProcessDialogKey(Keys keyData)

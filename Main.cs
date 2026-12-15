@@ -493,7 +493,9 @@ namespace EnglishDictationTool
         public static string FindProjectRoot()
         {
             string isolated = AppDomain.CurrentDomain.BaseDirectory;
-            if (File.Exists(Path.Combine(isolated, "isolated-build.txt"))) return isolated;
+            if (File.Exists(Path.Combine(isolated, "isolated-build.txt"))
+                || (Directory.Exists(Path.Combine(isolated, "data"))
+                    && File.Exists(Path.Combine(isolated, "backups", "restore-pending.json")))) return isolated;
             string configured = Environment.GetEnvironmentVariable("ENGLISH_DICTATION_PROJECT_ROOT");
             if (!string.IsNullOrWhiteSpace(configured)
                 && Directory.Exists(Path.Combine(configured, "data")))
@@ -504,7 +506,9 @@ namespace EnglishDictationTool
             for (int i = 0; i < 8 && current != null; i++, current = current.Parent)
             {
                 string data = Path.Combine(current.FullName, "data");
-                if (IsWordDataDirectory(data)) return current.FullName;
+                if (IsWordDataDirectory(data) || (Directory.Exists(data)
+                    && File.Exists(Path.Combine(current.FullName, "backups", "restore-pending.json"))))
+                    return current.FullName;
             }
 
             return AppDomain.CurrentDomain.BaseDirectory;
@@ -704,7 +708,14 @@ namespace EnglishDictationTool
             if (incoming.Length == 0) return current;
             if (current.Length == 0) return incoming;
             if (string.Equals(current, incoming, StringComparison.Ordinal)) return current;
-            return current + separator + incoming;
+            var seen = new HashSet<string>(current.Split(new[] { separator }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(x => x.Trim()), StringComparer.Ordinal);
+            var parts = incoming.Split(new[] { separator }, StringSplitOptions.RemoveEmptyEntries);
+            var additions = parts.Where(x => x.Trim().Length > 0 && seen.Add(x.Trim())).ToArray();
+            if (additions.Length == 0) return current;
+            // Preserve embedded line endings in quoted CSV cells.
+            return current + separator + (additions.Length == parts.Length ? incoming
+                : string.Join(separator, additions.Select(x => x.Trim())));
         }
 
         private static string MergeExamples(string current, string incoming)
@@ -771,7 +782,7 @@ namespace EnglishDictationTool
         public string ImportCsv(string sourceFile, string book, string unit, bool overwrite)
         {
             ValidateCsvFile(sourceFile);
-            book = ValidateDataName(book, "词书名称");
+            book = WordbookStudio.ValidateBookName(book);
             unit = ValidateDataName(unit, "单元名称");
             string bookPath = Path.Combine(dataDirectory, book);
             string destination = Path.Combine(bookPath, unit + ".csv");
@@ -785,7 +796,7 @@ namespace EnglishDictationTool
         public void RenameBook(string oldName, string newName)
         {
             oldName = ValidateDataName(oldName, "原词书名称");
-            newName = ValidateDataName(newName, "新词书名称");
+            newName = WordbookStudio.ValidateBookName(newName);
             if (string.Equals(oldName, newName, StringComparison.OrdinalIgnoreCase)) return;
             string source = Path.Combine(dataDirectory, oldName);
             string destination = Path.Combine(dataDirectory, newName);
@@ -1509,12 +1520,12 @@ namespace EnglishDictationTool
         private readonly StudyStore study;
         private readonly BackupService backups;
         private readonly AppearanceStore appearance;
-        private readonly PracticeStore practice;
+        private readonly PracticeStore regularPractice;
+        private PracticeStore practice;
         private readonly LearningLedger ledger;
         private GoalProgress dashboardGoal;
         private readonly UpdateService updater;
         private readonly Timer backupTimer;
-        private DateTime nextAutoBackup;
         private readonly Random random = new Random();
         private Dictionary<string, string> keybindings;
         private WordEntry currentWord;
@@ -1603,7 +1614,7 @@ namespace EnglishDictationTool
             engine.AnswerValidator = study.IsCorrect;
             backups = new BackupService(projectRoot);
             appearance = new AppearanceStore(projectRoot);
-            practice = new PracticeStore(projectRoot);
+            practice = regularPractice = new PracticeStore(projectRoot);
             ledger = new LearningLedger(study, practice);
             updater = new UpdateService(projectRoot, backups);
             freePronunciationSettings = new PronunciationStore(projectRoot).Settings;
@@ -1630,7 +1641,7 @@ namespace EnglishDictationTool
                 delegate { return new AppearanceSettingsForm(appearance); },
                 delegate { return new AcceptedAnswersForm(study, loader); },
                 delegate { return new NotebookManagerForm(loader, notebooks, (Keys)study.Settings.favoriteKey); },
-                delegate { return new StatisticsForm(study, practice, appearance); },
+                delegate { return new StatisticsForm(study, regularPractice, appearance); },
                 RefreshAfterSettings);
             notebooks.Changed += delegate
             {
@@ -1652,18 +1663,18 @@ namespace EnglishDictationTool
             AppendToLog("欢迎使用大英默写器！", "normal");
             AppendToLog("请先选择学习方式。自由练习选项可在顶部设置中调整。", "normal");
             RestoreFreePracticeIfNeeded();
-            nextAutoBackup = DateTime.Now.AddMinutes(study.Settings.autoBackupMinutes);
             backupTimer = new Timer { Interval = 60000 };
             backupTimer.Tick += delegate
             {
                 study.SettleCrossDay(DateTime.Now);
                 if (dashboardGoal == null || dashboardGoal.Day != StudyStore.StudyDay(DateTime.Now)) UpdateDailyButtons();
-                if (DateTime.Now < nextAutoBackup) return;
-                nextAutoBackup = DateTime.Now.AddMinutes(study.Settings.autoBackupMinutes);
                 try
                 {
                     if (backups.AutoDue(study.Settings.autoBackupMinutes))
+                    {
+                        SaveForBackup();
                         backups.Create(false, study.Settings.autoBackupKeep);
+                    }
                 }
                 catch (Exception error) { AppendToLog("自动备份失败：" + error.Message, "error"); }
             };
@@ -1768,8 +1779,8 @@ namespace EnglishDictationTool
         internal void PrepareForProgramUpdate()
         {
             if (practice.Current != null && practice.Current.active)
-                practice.SavePosition(engine, inputLine.Text, exampleRevealStage,
-                    freeDictationMeaningShown, true);
+                practice.SavePosition(engine, freeHistoryIndex >= 0 ? practice.Current.input : inputLine.Text,
+                    exampleRevealStage, freeDictationMeaningShown, true);
             if (freeLearningTimer != null) freeLearningTimer.StopAndCommit();
         }
 
@@ -2084,7 +2095,7 @@ namespace EnglishDictationTool
             freeStartButton = MakeButton("开始自由练习");
             ((ModernButton)freeStartButton).Primary = true;
             freeStartButton.Click += delegate { StartGame(); };
-            freePauseButton = MakeButton("暂停自由练习");
+            freePauseButton = MakeButton("暂停练习");
             ((ModernButton)freePauseButton).Subtle = true;
             freePauseButton.Visible = false;
             freePauseButton.Click += delegate { ToggleFreePause(); };
@@ -2144,7 +2155,7 @@ namespace EnglishDictationTool
             Button statisticsButton = MakeButton("学习统计");
             statisticsButton.Click += delegate
             {
-                using (StatisticsForm form = new StatisticsForm(study, practice, appearance))
+                using (StatisticsForm form = new StatisticsForm(study, regularPractice, appearance))
                     form.ShowDialog(this);
             };
             notebookColumn.Controls.Add(statisticsButton);
@@ -2398,6 +2409,12 @@ namespace EnglishDictationTool
 
         private void OpenFreePracticeWindow()
         {
+            SelectPractice(regularPractice);
+            ShowPracticeWindow();
+        }
+
+        private void ShowPracticeWindow()
+        {
             if (freePracticeWindow == null || freePracticeWindow.IsDisposed) return;
             if (!freePracticeWindow.Visible) freePracticeWindow.Show(this);
             else freePracticeWindow.Activate();
@@ -2490,8 +2507,10 @@ namespace EnglishDictationTool
             if (freePronouncer != null) freePronouncer.Dispose();
             freePronunciationSettings = new PronunciationStore(projectRoot).Settings;
             freePronouncer = new WordPronouncer(freePronunciationSettings);
+            if (!freePaused && freeFeedback == null && freeHistoryIndex < 0 && currentWord != null
+                && practice.Current != null && practice.Current.active)
+                DisplayedFreeTaskIsCurrent();
             UpdateDailyButtons();
-            nextAutoBackup = DateTime.Now.AddMinutes(study.Settings.autoBackupMinutes);
         }
 
         private void OpenStudySession(string kind)
@@ -2547,32 +2566,19 @@ namespace EnglishDictationTool
 
         private bool EnsureDictationAvailable(string kind, bool free)
         {
-            bool enabled = free ? questionDictation != null && questionDictation.Checked
+            bool resuming = free && practice.Current != null && practice.Current.active;
+            bool enabled = free ? resuming || (questionDictation != null && questionDictation.Checked)
                 : study.DictationEnabled(kind);
             if (!enabled) return true;
             PronunciationSettings settings = new PronunciationStore(projectRoot).Settings;
             if (settings.enabled && WordPronouncer.GetEnglishVoices().Count > 0) return true;
             bool hasAlternative = free
-                ? questionExample.Checked || questionWord.Checked
+                ? (resuming ? practice.Current.engine.modes.Any(x => x != "dictation")
+                    : questionExample.Checked || questionWord.Checked)
                 : kind == "new" ? study.Settings.newExample || study.Settings.newSpelling
                 : kind == "list_review" ? study.Settings.listExample || study.Settings.listSpelling
                 : study.Settings.problemExample || study.Settings.problemSpelling;
-            string message = "当前没有可用的英语语音，听写无法正常播放。\n\n"
-                + "选择“是”打开 Windows 语音设置；选择“否”仅在本次运行中关闭该模块的听写；选择“取消”返回。";
-            DialogResult choice = MessageBox.Show(this, message, "听写语音不可用",
-                MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
-            if (choice == DialogResult.Yes)
-            {
-                try { Process.Start(new ProcessStartInfo("ms-settings:speech") { UseShellExecute = true }); }
-                catch { ShowDarkDialog("语音设置", "无法打开系统设置，请手动安装 Windows 英语语音。", false); }
-                return false;
-            }
-            if (choice != DialogResult.No) return false;
-            if (!hasAlternative)
-            {
-                ShowDarkDialog("无法临时关闭听写", "该模块只启用了听写。请先在设置中启用另一种题型。", false);
-                return false;
-            }
+            if (!ConfirmDictationFallback(settings.enabled, hasAlternative, resuming, free)) return false;
             if (free) freeDictationTemporarilyDisabled = true;
             else study.TemporarilyDisableDictation(kind);
             return true;
@@ -2687,10 +2693,26 @@ namespace EnglishDictationTool
             catch (Exception error) { ShowDarkDialog("无法结束列表", error.Message, false); }
         }
 
+        internal void SaveForBackup()
+        {
+            ProgressFiles.Run(projectRoot, delegate
+            {
+                if (practice.Current != null && practice.Current.active)
+                {
+                    if (freeLearningTimer != null) freeLearningTimer.Checkpoint();
+                    practice.SavePosition(engine, freeHistoryIndex >= 0 ? practice.Current.input : inputLine.Text,
+                        exampleRevealStage, freeDictationMeaningShown, freePaused);
+                }
+                foreach (var session in Application.OpenForms.OfType<StudySessionForm>().ToList())
+                    session.SaveForBackup(study);
+            });
+        }
+
         private bool ManualBackup()
         {
             try
             {
+                SaveForBackup();
                 BackupInfo info = backups.Create(true, study.Settings.autoBackupKeep);
                 AppendToLog("手动备份完成：" + info.createdAt.ToString("yyyy-MM-dd HH:mm:ss"), "correct");
                 return true;
@@ -2732,7 +2754,7 @@ namespace EnglishDictationTool
             });
             if (word != null)
             {
-                freeProgress.Completed = engine.CurrentIndex;
+                UpdateFreeProgress();
                 freeProgress.ResetFeedback(ledger.Snapshot(DateTime.Now));
                 UpdateDailyButtons();
                 UpdateFreeHistoryButtons();
@@ -2839,6 +2861,7 @@ namespace EnglishDictationTool
         {
             if (freeHistoryIndex >= 0) return;
             if (freeFeedback != null || freePaused || freeSummary != null) return;
+            if (!DisplayedFreeTaskIsCurrent()) return;
             WordEntry mastered = null;
             practice.RecordAction(engine, notebooks, study.Settings.undoLimit, delegate
             {
@@ -2956,7 +2979,7 @@ namespace EnglishDictationTool
             StudyList newActive = study.ActiveFor("new");
             StudyList listActive = study.ActiveFor("list_review");
             StudyList problemActive = study.ActiveFor("problem_review");
-            bool freeActive = practice.Current != null && practice.Current.active;
+            bool freeActive = regularPractice.Current != null && regularPractice.Current.active;
 
             foreach (Control control in modeActionHost.Controls) control.Visible = false;
             if (key == "list_review")
@@ -2984,7 +3007,7 @@ namespace EnglishDictationTool
                 modeEyebrow.Text = "04  FREE PRACTICE";
                 modeTitle.Text = "自由练习";
                 modeDescription.Text = "自行选择词书、单元、顺序和题型。";
-                modeStatus.Text = freeActive ? (freePaused
+                modeStatus.Text = freeActive ? (regularPractice.Current.paused
                     ? "检测到已暂停的练习"
                     : "自由练习进行中")
                     : "练习范围与题型可在设置中调整";
@@ -3236,7 +3259,6 @@ namespace EnglishDictationTool
         {
             Dictionary<string, string> defaults = new Dictionary<string, string>
             {
-                { "a", "action_skip_no_penalty" },
                 { "/skip", "action_skip_no_penalty" },
                 { "/clc", "action_clear_cache" },
                 { "/clear", "action_clear_screen" },
@@ -3267,6 +3289,7 @@ namespace EnglishDictationTool
 
         private void StartGame()
         {
+            SelectPractice(regularPractice);
             ClearFreeSummary();
             if (practice.Current != null && practice.Current.active)
             {
@@ -3320,6 +3343,7 @@ namespace EnglishDictationTool
 
         private void StartReview()
         {
+            SelectPractice(regularPractice);
             ClearFreeSummary();
             if (practice.Current != null && practice.Current.active)
             {
@@ -3350,24 +3374,46 @@ namespace EnglishDictationTool
             if (settings.enabled && WordPronouncer.GetEnglishVoices().Count > 0) return true;
             bool hasAlternative = study.Settings.problemFreeExample
                 || study.Settings.problemFreeSpelling;
-            DialogResult choice = MessageBox.Show(this,
-                "当前没有可用的英语语音，错题自由模式的听写无法播放。\n\n"
-                + "选择“是”打开 Windows 语音设置；选择“否”仅在本次练习中关闭听写；选择“取消”返回。",
-                "听写语音不可用", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
-            if (choice == DialogResult.Yes)
-            {
-                try { Process.Start(new ProcessStartInfo("ms-settings:speech") { UseShellExecute = true }); }
-                catch { ShowDarkDialog("语音设置", "无法打开系统设置，请手动安装 Windows 英语语音。", false); }
-                return false;
-            }
-            if (choice != DialogResult.No) return false;
-            if (!hasAlternative)
-            {
-                ShowDarkDialog("无法临时关闭听写", "错题自由模式只启用了听写。请先在设置中启用另一种题型。", false);
-                return false;
-            }
+            if (!ConfirmDictationFallback(settings.enabled, hasAlternative, false, true)) return false;
             includeDictation = false;
             return true;
+        }
+
+        private bool ConfirmDictationFallback(bool speechEnabled, bool hasAlternative, bool resuming, bool free)
+        {
+            Form owner = free && freePracticeWindow != null && freePracticeWindow.Visible
+                ? freePracticeWindow : (Form)this;
+            string confirm = hasAlternative ? "“是”" : "“确定”";
+            string message = speechEnabled
+                ? "Windows 暂无可用的英语语音。选择" + confirm + "打开系统语音设置。"
+                : "单词朗读已关闭。选择" + confirm + "打开设置，在「单词朗读」中启用朗读。";
+            if (hasAlternative)
+                message += free ? "\n选择“否”跳过这轮剩余的听写题。" : "\n选择“否”在本次运行中关闭该模块的听写。";
+            else
+                message += resuming ? "\n这轮只有听写题。恢复语音后可以从原题继续。"
+                    : "\n当前只启用了听写。也可返回设置，启用其他题型。";
+            DialogResult choice = MessageBox.Show(owner, message, "听写语音不可用",
+                hasAlternative ? MessageBoxButtons.YesNoCancel : MessageBoxButtons.OKCancel,
+                MessageBoxIcon.Warning, hasAlternative ? MessageBoxDefaultButton.Button3 : MessageBoxDefaultButton.Button2);
+            if (choice == DialogResult.Yes || choice == DialogResult.OK)
+            {
+                if (!speechEnabled) OpenStudySettings();
+                else
+                {
+                    try { Process.Start(new ProcessStartInfo("ms-settings:speech") { UseShellExecute = true }); }
+                    catch { ShowDarkDialog("语音设置", "无法打开系统设置，请手动安装 Windows 英语语音。", false); }
+                }
+            }
+            return hasAlternative && choice == DialogResult.No;
+        }
+
+        private void UpdateFreeProgress()
+        {
+            // The deck cursor also advances after skips and non-retried errors.
+            // Count each successfully answered task once, including after reload.
+            freeProgress.Completed = practice.Current == null ? 0 : practice.Attempts
+                .Where(x => x != null && x.sessionId == practice.Current.id && x.correct)
+                .Select(x => x.taskIndex).Distinct().Count();
         }
 
         private void AskNextQuestion()
@@ -3397,7 +3443,7 @@ namespace EnglishDictationTool
                 RefreshModeSelection();
                 freeProgress.Visible = true;
                 freeProgress.Total = Math.Max(1, engine.CurrentDeck.Count);
-                freeProgress.Completed = engine.CurrentDeck.Count;
+                UpdateFreeProgress();
                 UpdateReviewButtonCount();
                 return;
             }
@@ -3425,7 +3471,7 @@ namespace EnglishDictationTool
             int[] progress = engine.GetProgress();
             freeProgress.Visible = true;
             freeProgress.Total = Math.Max(1, progress[1]);
-            freeProgress.Completed = Math.Min(engine.CurrentIndex, progress[1]);
+            UpdateFreeProgress();
             ReprintCurrentQuestion();
             if (engine.QuestionMode == "dictation")
             {
@@ -3513,26 +3559,30 @@ namespace EnglishDictationTool
             SubmitAnswer();
         }
 
+        private bool DisplayedFreeTaskIsCurrent()
+        {
+            if (currentWord == null) return false;
+            int displayed = engine.CurrentIndex;
+            if (currentWord.Equals(engine.GetNextQuestion()) && displayed == engine.CurrentIndex) return true;
+            // Editing a notebook may move the engine to the next word. Show it
+            // before applying an answer, shortcut or mastery to that new word.
+            AskNextQuestion();
+            return false;
+        }
+
         private void SubmitAnswer()
         {
             if (freeHistoryIndex >= 0 || freeFeedback != null || freePaused || freeSummary != null) return;
             if (IsFreeExampleActive() && !ExampleRevealFlow.ReadyToSubmit(exampleRevealStage,
                 study.Settings.exampleFirstLetterHints)) return;
-            // A notebook edit can make GetNextQuestion skip the displayed word.
-            // Never grade the old input against a different question.
-            int displayed = engine.CurrentIndex;
-            if (currentWord != null && (!currentWord.Equals(engine.GetNextQuestion())
-                || displayed != engine.CurrentIndex))
-            {
-                AskNextQuestion();
-                return;
-            }
+            if (!DisplayedFreeTaskIsCurrent()) return;
             string userInput = inputLine.Text.Trim();
             string action;
-            if (keybindings.TryGetValue(userInput, out action))
+            if (keybindings.TryGetValue(userInput, out action)
+                && !IsTypedAnswer(userInput))
             {
-                HandleAction(action);
                 inputLine.Clear();
+                HandleAction(action);
                 return;
             }
 
@@ -3546,8 +3596,18 @@ namespace EnglishDictationTool
                 delegate { RecordFreeAnswer(userInput); });
         }
 
+        private bool IsTypedAnswer(string text)
+        {
+            // Honor legacy shortcuts (including "a") unless they are actual
+            // answers to this question. Slash commands remain unambiguous.
+            if (currentWord == null || text.StartsWith("/", StringComparison.Ordinal)) return false;
+            ExampleQuestion question = engine.QuestionMode == "example" ? engine.GetExampleQuestion() : null;
+            return study.IsCorrect(currentWord, text, engine.QuestionMode, question == null ? null : question.answers);
+        }
+
         private void RecordFreeAnswer(string userInput)
         {
+            if (freeLearningTimer != null) freeLearningTimer.Checkpoint();
             int answeredIndex = engine.CurrentIndex;
             string answeredMode = engine.QuestionMode;
             WordEntry answeredWord = currentWord;
@@ -3604,8 +3664,7 @@ namespace EnglishDictationTool
             }
             freeProgress.ResetFeedback(dashboardGoal);
             ShowFreeFeedback();
-            freeProgress.Completed = practice.Attempts.Where(x => x.sessionId == practice.Current.id && x.correct)
-                .Select(x => x.taskIndex).Distinct().Count();
+            UpdateFreeProgress();
             if (!outcome.Correct) ReplayFreeWord();
         }
 
@@ -3848,8 +3907,7 @@ namespace EnglishDictationTool
                 {
                     skipped = engine.SkipWithoutPenalty(out removed);
                     if (skipped != null)
-                        AppendToLog((removed ? "  ⏩ 已跳过并从错题本移除: " : "  ⏩ 已跳过: ")
-                            + GameEngine.CleanEnglish(skipped), "normal");
+                        AppendToLog("  ⏩ 已跳过 " + GameEngine.CleanEnglish(skipped), "normal");
                     AskNextQuestion();
                 });
                 if (skipped == null)
@@ -3861,9 +3919,7 @@ namespace EnglishDictationTool
             }
             else if (action == "action_clear_cache")
             {
-                engine.ClearWrongWordsCache();
-                UpdateReviewButtonCount();
-                AppendToLog("--- 错题本已清空 ---", "normal");
+                ClearWrongWords();
             }
             else if (action == "action_clear_screen")
             {
@@ -3960,21 +4016,20 @@ namespace EnglishDictationTool
             freeDictationMeaningShown = session.dictationMeaningShown;
             freePaused = session.paused;
             logArea.ClearContent();
-            AppendToLog(session.kind == "problem_free"
-                ? "--- 继续错题自由模式 ---" : "--- 继续自由练习 ---", "normal");
+            AppendToLog("继续" + FreePracticeForm.Module(session.kind), "normal");
             ReprintCurrentQuestion();
             inputLine.Enabled = !freePaused;
             inputLine.Text = session.input ?? string.Empty;
             inputLine.SelectionStart = inputLine.TextLength;
             freeStartButton.Visible = false;
             freePauseButton.Visible = true;
-            freePauseButton.Text = freePaused ? "继续自由练习" : "暂停自由练习";
+            freePauseButton.Text = freePaused ? "继续练习" : "暂停练习";
             studyModeWheel.SelectMode("free");
             RefreshModeSelection();
             int[] current = engine.GetProgress();
             freeProgress.Visible = true;
             freeProgress.Total = Math.Max(1, current[1]);
-            freeProgress.Completed = Math.Min(engine.CurrentIndex, current[1]);
+            UpdateFreeProgress();
             StartFreeTimer(session.activeMilliseconds);
             if (freeFeedback != null) ShowFreeFeedback();
             if (!freePaused && freePracticeWindow != null && freePracticeWindow.Visible)
@@ -4018,7 +4073,7 @@ namespace EnglishDictationTool
             freePauseOverlay.Prepare(freePracticeWindow ?? (Form)this, appearance, "free");
             freePauseOverlay.Visible = true;
             freePauseOverlay.BringToFront();
-            freePauseButton.Text = "继续自由练习";
+            freePauseButton.Text = "继续练习";
             RefreshModeSelection();
             if (freeLearningTimer != null) freeLearningTimer.Refresh();
         }
@@ -4029,17 +4084,35 @@ namespace EnglishDictationTool
             bool includesDictation = practice.Current.engine != null
                 && practice.Current.engine.modes != null
                 && practice.Current.engine.modes.Skip(engine.CurrentIndex).Any(x => x == "dictation");
-            if (includesDictation && !EnsureDictationAvailable("free", true)) return;
-            if (freeDictationTemporarilyDisabled)
-            {
-                engine.RemoveRemainingMode("dictation");
-                currentWord = engine.GetNextQuestion();
-            }
+            if (includesDictation && !freeDictationTemporarilyDisabled && !EnsureDictationAvailable("free", true)) return;
+            ResumeFreeDeck(includesDictation && freeDictationTemporarilyDisabled);
+        }
+
+        private void ResumeFreeDeck(bool omitDictation)
+        {
+            int before = engine.CurrentIndex;
+            bool removed = omitDictation && engine.QuestionMode == "dictation";
+            if (omitDictation) engine.RemoveRemainingMode("dictation");
+            WordEntry next = engine.GetNextQuestion();
+            bool moved = removed || before != engine.CurrentIndex || next == null;
+            currentWord = next;
             freePaused = false;
             freePauseOverlay.Visible = false;
-            freePauseButton.Text = "暂停自由练习";
+            freePauseButton.Text = "暂停练习";
             RefreshModeSelection();
             inputLine.Enabled = freeHistoryIndex < 0;
+            if (moved)
+            {
+                ProgressFiles.Run(projectRoot, delegate
+                {
+                    practice.SetViewedAttempt(-1);
+                    practice.SaveFeedback(null);
+                    practice.SavePosition(engine, string.Empty, 0, false, false);
+                    AskNextQuestion();
+                });
+                if (freeLearningTimer != null) freeLearningTimer.Refresh();
+                return;
+            }
             practice.SavePosition(engine, freeHistoryIndex < 0 ? inputLine.Text : practice.Current.input, exampleRevealStage,
                 freeDictationMeaningShown, false);
             if (freeHistoryIndex >= 0) ShowFreeHistory();
@@ -4051,13 +4124,25 @@ namespace EnglishDictationTool
 
         private void ClearWrongWords()
         {
-            Form owner = settingsPanel.FindForm() ?? this;
-            if (MessageBox.Show(owner, "确定清空整个错题本吗？此操作会影响学习记录，建议先手动备份。",
-                "确认清空错题本", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
-                return;
-            engine.ClearWrongWordsCache();
-            UpdateReviewButtonCount();
-            ShowDarkDialog("提示", "错题本已清空！", false);
+            Form owner = freePracticeWindow != null && freePracticeWindow.Visible
+                ? freePracticeWindow : settingsPanel.FindForm() ?? this;
+            if (MessageBox.Show(owner, "确定清空错题本吗？将先备份，再移出全部错题并重置连续答对次数。作答历史、累计错误次数和收藏会保留。",
+                "确认清空错题本", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            try
+            {
+                SaveForBackup();
+                backups.Create(true, study.Settings.autoBackupKeep);
+                engine.ClearWrongWordsCache();
+                UpdateReviewButtonCount();
+                AppendToLog("已备份并清空错题本，保留作答历史和收藏。", "normal");
+                if (currentWord != null && engine.IsReviewMode) AskNextQuestion();
+            }
+            catch (Exception error)
+            {
+                MessageBox.Show(owner, "未能完成清空操作。\n" + error.Message,
+                    "错题本", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
         }
 
         private void UpdateReviewButtonCount()
@@ -4094,27 +4179,28 @@ namespace EnglishDictationTool
 
         private void ShowHelp()
         {
-            string help = "欢迎使用大英默写器！\n\n"
-                + "功能\n"
-                + "• 支持个性化词书与单词、短语筛选\n"
-                + "• 支持例句填空、听写、普通拼写，以及顺序、单元内随机、词书内随机\n"
-                + "• 自动记录错词并提供错题复习\n"
-                + "• 新学、历史列表复习、错题复习相互独立，可分别继续或结束\n"
-                + "• 支持暂停精确恢复、有效计时、学习统计和安全自动更新\n\n"
-                + "默认指令\n"
-                + "• /skip 或 a：跳过且不计入错题\n"
-                + "• /review：开始错题复习\n"
-                + "• /clc：清空错题本\n"
-                + "• /clear：清空日志\n\n"
-                + "未完成列表旁可选择“继续”或“结束列表”。手动结束时，已完成内容保留，未完成词会回到原来的候选范围。\n"
-                + "重新进入未完成列表时，会立即采用当前的题型设置。\n"
-                + "顶部“设置”可调整每日计划、题型顺序、快捷键、外观、统计、备份和更新；“词书管理”可以导入外部 CSV 或重命名词书。\n"
-                + "如需重新查看功能位置，请点击本窗口底部的“新手引导与功能导览”。\n"
-                + "学习窗口的“上一页”只用于回看；展示和答题阶段不能互相回退。\n"
-                + "默认采用深色背景，字体、提示文案、主界面和练习背景可在外观设置中修改。\n\n"
+            string help = "大英默写器   " + UpdateService.DisplayVersion + "\n\n"
+                + "开始练习\n"
+                + "• 滚轮或上下键选择模块，按 Enter 进入。每种日常练习独立保存，可跨天继续。\n"
+                + "• 输入答案后按 Enter。例句空着按 Enter 可分步看提示，有内容则直接提交。\n"
+                + "• 词组默认接受斜线变体、可选括号和代词，例如 dive into / in 可答 dive in。例句要用句中词形。\n"
+                + "• 设置中的“答题与归档”可以关闭词组宽松判定，也可添加手动答案。\n\n"
+                + "学习中心   Ctrl + J\n"
+                + "• 智能复习按作答时间和题型安排练习，拼写复盘可按错因挑词。两者共用专项进度，保留普通自由练习。\n"
+                + "• 学习足迹显示近 12 周的记录，还可设置每日目标和考试日期。每天 04:01 开始，答对的词去重计数，订正也算。\n"
+                + "• 自建词库支持 TXT、CSV 和 XLSX，先预览再导入，或给已有词书增加单元。\n\n"
+                + "常用操作\n"
+                + "• Esc 暂停或继续，Ctrl + Z 撤销，Ctrl + L 收藏，Shift + Q / E 回看和返回。\n"
+                + "• 自由练习中输入 /skip 跳过，/master 标记已掌握，/review 进入错题自由模式。\n"
+                + "• /clear 清空画面，/clc 经确认并备份后清空错题本。\n"
+                + "• 手动结束新学时，未完成词回到候选范围，已提交的答案仍保留。\n"
+                + "• 设置中可调整题型、快捷键、字体和背景。减少动效后仍会显示达标提示。\n\n"
+                + "离线和备份\n"
+                + "日常学习、复盘和词书导入均在本机运行。听写需系统英文语音。Ctrl + Shift + B 可手动备份，"
+                + "迁移电脑前请先退出并复制整个程序目录。\n\n"
                 + "项目与联系\n"
-                + "GitHub：https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced\n"
-                + "QQ 邮箱：1242532684@qq.com";
+                + "GitHub  https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced\n"
+                + "QQ 邮箱  1242532684@qq.com";
             using (HelpCenterForm dialog = new HelpCenterForm(help))
             {
                 dialog.ShowDialog(this);
@@ -4186,8 +4272,15 @@ namespace EnglishDictationTool
                 }
                 if (args.Length >= 2 && args[0] == "--backup-manual")
                 {
-                    BackupInfo backup = new BackupService(AppPaths.FindProjectRoot()).Create(true, int.MaxValue);
-                    File.WriteAllText(args[1], new JavaScriptSerializer().Serialize(backup), new UTF8Encoding(false));
+                    string backupRoot = AppPaths.FindProjectRoot();
+                    using (ProgressFiles.OpenSession(backupRoot))
+                    {
+                        if (OlderWindowStillOpen() || File.Exists(Path.Combine(backupRoot, "backups", "restore-pending.json")))
+                            throw new IOException("目录正在使用或恢复中，请完成恢复并退出学习窗口后重试。");
+                        ProgressFiles.Recover(backupRoot);
+                        BackupInfo backup = new BackupService(backupRoot).Create(true, int.MaxValue);
+                        File.WriteAllText(args[1], new JavaScriptSerializer().Serialize(backup), new UTF8Encoding(false));
+                    }
                     return 0;
                 }
                 if (args.Length >= 4 && args[0] == "--install-after-exit")
@@ -4205,6 +4298,9 @@ namespace EnglishDictationTool
                     return RunSelfTest(args[1]);
                 }
 
+#if REGRESSION
+                if (args.Length > 0 && !File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,
+                    "isolated-build.txt"))) throw new InvalidOperationException("开发测试仅允许在隔离副本中进行。");
                 if (args.Length >= 3 && args[0] == "--test-notebooks")
                 {
                     return NotebookTests.Run(args[1], args[2]);
@@ -4259,9 +4355,10 @@ namespace EnglishDictationTool
                     return MigrateNotebooks(args[1]);
                 }
 
+#endif
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-
+#if REGRESSION
                 if (args.Length >= 2 && args[0] == "--render-preview")
                 {
                     return RenderPreview(args[1], args.Length >= 3 ? args[2] : null);
@@ -4332,6 +4429,8 @@ namespace EnglishDictationTool
                     return RenderStatistics(args[1], args.Length >= 3 ? args[2] : null);
                 }
 
+#endif
+                if (args.Length > 0 && args[0].StartsWith("--", StringComparison.Ordinal)) return 2;
                 string project = AppPaths.FindProjectRoot();
                 if (OlderWindowStillOpen())
                 {
@@ -4349,8 +4448,24 @@ namespace EnglishDictationTool
                 }
                 using (session)
                 {
+                    if (new BackupService(project).ResumePendingRestore()) return 0;
                     ProgressFiles.Recover(project);
-                    Application.Run(new MainForm());
+                    ProgressFiles.PrepareInstallation(project);
+                    using (var main = new MainForm())
+                    {
+                        ProgressFiles.Interrupted += delegate(Exception error)
+                        {
+                            if (main.IsDisposed || !main.IsHandleCreated) return;
+                            main.BeginInvoke((Action)delegate
+                            {
+                                ProgressFiles.ClosingAfterFailure = true;
+                                MessageBox.Show(main, "学习记录未能完整保存，已停止后续写入。请检查可用空间和文件占用，然后重新启动默写器。"
+                                    + "\n\n" + error.Message, "保存中断", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                                Application.Exit();
+                            });
+                        };
+                        Application.Run(main);
+                    }
                 }
                 return 0;
             }
@@ -4362,7 +4477,7 @@ namespace EnglishDictationTool
                         error.ToString(), Encoding.UTF8);
                 }
                 catch { }
-                if (args.Length == 0)
+                if (args.Length == 0 || args[0] == "--restore-from")
                     MessageBox.Show("程序无法继续运行。请保留当前目录和 main-error.log。\n" + error.Message,
                         "大英默写器", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return 1;
@@ -4421,6 +4536,7 @@ namespace EnglishDictationTool
             return (bool)report["ok"] ? 0 : 2;
         }
 
+#if REGRESSION
         private static int AuditExamples(string outputFile)
         {
             string root = AppPaths.FindProjectRoot();
@@ -4544,6 +4660,7 @@ namespace EnglishDictationTool
             return (bool)report["ok"] ? 0 : 4;
         }
 
+#endif
         private static int InstallAfterExit(string targetFile, string processId, string reportFile)
         {
             try
@@ -4581,7 +4698,7 @@ namespace EnglishDictationTool
                 string source = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "main.exe"));
                 if (string.Equals(source, target, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("安装来源不能是正在替换的程序。");
-                File.Copy(source, target, true);
+                ProgressFiles.AtomicCopy(source, target);
                 string builtHash, installedHash;
                 using (SHA256 hash = SHA256.Create())
                 using (FileStream input = File.OpenRead(source)) builtHash = Convert.ToBase64String(hash.ComputeHash(input));
@@ -4603,6 +4720,7 @@ namespace EnglishDictationTool
             }
         }
 
+#if REGRESSION
         private static int MigrateNotebooks(string outputFile)
         {
             string root = AppPaths.FindProjectRoot();
@@ -4858,5 +4976,6 @@ namespace EnglishDictationTool
             }
             return 0;
         }
+#endif
     }
 }

@@ -10,6 +10,8 @@ $build = Join-Path $qa '_build'
 & (Join-Path $source 'build.ps1') -OutputDirectory $build | Out-Null
 & (Join-Path $source 'build.ps1') -OutputDirectory $build -StabilityTests | Out-Null
 $exe = Join-Path $build 'main.exe'
+$legacy = Join-Path $build 'regression'
+& (Join-Path $source 'build.ps1') -OutputDirectory $legacy -RegressionBuild | Out-Null
 $results = New-Object 'System.Collections.Generic.List[string]'
 
 function New-IsolatedTestFolder([string]$Name) {
@@ -33,6 +35,7 @@ function Invoke-IsolatedTest([string]$Name, [string]$Program, [string[]]$Argumen
     $process.WaitForExit()
     if ($process.ExitCode -ne 0) {
         Get-Content "$folder\stderr.log" -Tail 12
+        if (Test-Path -LiteralPath "$folder\main-error.log") { Get-Content "$folder\main-error.log" -Tail 12 }
         throw "Failed $Name, code $($process.ExitCode). Inspect $folder"
     }
     $results.Add($Name)
@@ -44,7 +47,8 @@ $cases = 'study','notebooks','v120','v131','v134','v135','v136','v137','v140','f
 foreach ($name in $cases) {
     if ($SkipVideo -and $name -eq 'v134') { continue }
     $folder = New-IsolatedTestFolder $name
-    Copy-Item -LiteralPath $exe -Destination $folder
+    $testProgram = if ($name -eq 'self') { $exe } else { Join-Path $legacy 'main.exe' }
+    Copy-Item -LiteralPath $testProgram -Destination $folder
     $testArgs = @("--test-$name",$folder)
     if ($name -in 'study','notebooks','v120') {
         $testArgs = @("--test-$name","$folder\fixture","$folder\report.txt")
@@ -74,8 +78,8 @@ Set-Content -LiteralPath "$folder\data\book-test\u1.csv" -Encoding UTF8 -Value @
 & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /r:System.Web.Extensions.dll "/out:$folder\PauseProbe.exe" "$PSScriptRoot\PauseHintRegressionProbe.cs"
 if ($LASTEXITCODE -ne 0) { throw 'Pause probe compilation failed.' }
 Invoke-IsolatedTest 'pause' "$folder\PauseProbe.exe" @("$folder\main.exe",$folder)
-foreach ($name in 'functional','video','soak') {
-    if ($SkipVideo -and $name -ne 'functional') { continue }
+foreach ($name in 'functional','archives','video','soak') {
+    if ($SkipVideo -and $name -in 'video','soak') { continue }
     $folder = New-IsolatedTestFolder $name
     Copy-Item -LiteralPath "$build\StabilityTests.exe" -Destination $folder
     Invoke-IsolatedTest $name "$folder\StabilityTests.exe" @($name)

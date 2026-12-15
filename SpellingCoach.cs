@@ -226,8 +226,8 @@ namespace EnglishDictationTool
         internal static List<Miss> Collect(StudyStore study, PracticeStore practice,
             NotebookStore notebooks, DataLoader loader, DateTime now)
         {
-            return Build(study == null ? null : study.Lists, practice == null ? null : practice.Attempts,
-                practice == null ? null : practice.Completed.Concat(new[] { practice.Current }),
+            return Build(study == null ? null : study.Lists, practice == null ? null : practice.AllAttempts,
+                practice == null ? null : practice.AllSessions,
                 notebooks == null ? null : notebooks.Records, loader, now);
         }
 
@@ -274,7 +274,7 @@ namespace EnglishDictationTool
                 words[key].Add(n.word);
             }
             // Load local vocabulary only to recover missing legacy definitions.
-            // Avoid StudyStore.AllWords(), which can mutate study state.
+            // Read just the relevant vocabulary, without rebuilding the whole pool.
             var missing = new HashSet<string>(words.Where(x => !x.Value.Any(w =>
                 !string.IsNullOrWhiteSpace(w.chinese))).Select(x => x.Key));
             if (loader != null && missing.Count != 0)

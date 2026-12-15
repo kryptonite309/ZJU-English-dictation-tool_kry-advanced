@@ -20,7 +20,7 @@ namespace EnglishDictationTool
     {
         private static readonly List<VideoBackground> instances = new List<VideoBackground>();
         private static readonly Timer clock = new Timer { Interval = 50 };
-        internal static Func<Form> TestForeground;
+        internal static Func<Form> TestForeground = null;
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
 
         private readonly Control owner;

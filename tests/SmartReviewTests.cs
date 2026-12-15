@@ -102,7 +102,7 @@ namespace EnglishDictationTool
             {
                 version = 1, current = session, attempts = new List<PracticeAttempt>
                 {
-                    null, cross, dictation, exampleAttempt, Attempt("LOOK   AT", now, false),
+                    new PracticeAttempt(), cross, dictation, exampleAttempt, Attempt("LOOK   AT", now, false),
                     Attempt("irrecoverable", now, false), Attempt("fox", now, false)
                 }
             }), Encoding.UTF8);

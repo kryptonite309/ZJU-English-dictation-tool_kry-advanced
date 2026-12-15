@@ -468,7 +468,7 @@ namespace EnglishDictationTool
                 if (wasActive && store.Active == null)
                 {
                     feedback = null;
-                    if (OpenedList != null) { OpenedList.feedback = null; store.Save(); }
+                    if (OpenedList != null) { OpenedList.feedback = null; store.SaveList(OpenedList); }
                     ShowStep();
                 }
             };
@@ -476,6 +476,8 @@ namespace EnglishDictationTool
             if (isPaused && restored.phase == "quiz" && feedback == null)
             {
                 stagedTask = store.CurrentTask();
+                exampleRevealStage = restored.pausedRevealStage;
+                quizReviewIndex = restored.pausedQuizReviewIndex;
                 if (quizReviewIndex >= 0) reviewDraft = restored.pausedInput ?? string.Empty;
                 else answer.Text = restored.pausedInput ?? string.Empty;
             }
@@ -591,6 +593,14 @@ namespace EnglishDictationTool
                 && keyData == (Keys)store.Settings.previewKey)
             { Advance(); return true; }
             return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        internal void SaveForBackup(StudyStore expected)
+        {
+            if (store != expected || IsDisposed || store.Active == null || store.Active.id != openedListId) return;
+            learningTimer.Checkpoint();
+            store.SaveSessionState(openedListId, LiveDraft, exampleRevealStage,
+                previewReviewIndex, quizReviewIndex, true);
         }
 
         private void TogglePause()
@@ -1062,6 +1072,7 @@ namespace EnglishDictationTool
                 AnswerOutcome result = null;
                 store.SaveTogether(delegate
                 {
+                    learningTimer.Checkpoint();
                     result = store.Submit(entered, answeredAt);
                     feedback = result.Correct ? null : new AnswerFeedback { word = answeredWord,
                         input = entered, answer = result.CorrectAnswer, mode = answeredTask.mode,
@@ -1087,6 +1098,7 @@ namespace EnglishDictationTool
             }
             catch (Exception error)
             {
+                if (store.Interrupted) return;
                 MessageBox.Show(this, error.Message, "作答失败");
                 ShowStep();
             }
@@ -1138,7 +1150,7 @@ namespace EnglishDictationTool
         {
             pronouncer.Stop();
             feedback = null;
-            if (OpenedList != null) { OpenedList.feedback = null; store.Save(); }
+            if (OpenedList != null) { OpenedList.feedback = null; store.SaveList(OpenedList); }
             if (store.Active == null) ShowSummary(); else ShowStep();
         }
 

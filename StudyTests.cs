@@ -479,6 +479,10 @@ namespace EnglishDictationTool
             store.Submit("bravo", firstDay.AddDays(6).AddMinutes(2));
             Require(notebooks.GetNotebook(problem1.items[0].word) == Notebooks.ErrorProne,
                 "易错本不会因答对自动斩除");
+            // Earlier builds incorrectly drew the same bookless alias on
+            // each of these days. Supply two genuinely new entries instead.
+            File.WriteAllText(Path.Combine(book, "unit3.csv"),
+                "english,chinese,examples\necho,回声,\nfox,狐狸,\n", new UTF8Encoding(false));
             List<StudyList> newer = new List<StudyList>();
             for (int day = 7; day <= 9; day++)
             {
@@ -488,6 +492,9 @@ namespace EnglishDictationTool
                 for (int step = 0; step < 3; step++) store.AdvancePreview();
                 store.Submit(batch.items[0].word.english, when.AddMinutes(1));
             }
+            Require(newer.Select(x => x.items.Single().word.english).SequenceEqual(
+                new[] { "dive into / in", "echo", "fox" }) && !store.AvailableCounts().ContainsKey("book1")
+                && store.IsCorrect(dive, "jump in"), "自定义答案关联词书后不重复抽取，保留别名");
             store.Settings.listCount = 4;
             store.SaveSettings();
             StudyList latestFour = store.StartListReview(firstDay.AddDays(10));
@@ -636,8 +643,10 @@ namespace EnglishDictationTool
 
             StudyStore reloaded = new StudyStore(root, loader, new NotebookStore(root));
             Require(reloaded.Lists.Count >= 3 && reloaded.Settings.fuzzyAnswers, "学习状态持久化");
-            Require(reloaded.Lists.First(x => x.id == first.id).history.Count == 1,
-                "结束新学后保留已完成部分的回看记录并移除返池词记录");
+            StudyList ended = reloaded.Lists.First(x => x.id == first.id);
+            Require(ended.items.Count == 1 && ended.history.Count == 2
+                && ended.history[1].submittedAnswer == "brav0" && !ended.history[1].correct,
+                "结束新学仅返还抽取名额，保留所有已答题目的原始历史");
             AppearanceStore appearance = new AppearanceStore(root);
             string sample = Path.Combine(root, "background_source.png");
             using (Bitmap bitmap = new Bitmap(80, 60))

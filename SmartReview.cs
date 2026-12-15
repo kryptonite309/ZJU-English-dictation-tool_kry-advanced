@@ -255,10 +255,10 @@ namespace EnglishDictationTool
             {
                 if (practice == null) return;
                 var sessions = new Dictionary<string, PracticeEngineSnapshot>();
-                foreach (PracticeSessionState session in practice.Completed.Concat(new[] { practice.Current }))
+                foreach (PracticeSessionState session in practice.AllSessions)
                     if (session != null && !string.IsNullOrEmpty(session.id) && session.engine != null)
                         sessions[session.id] = session.engine;
-                foreach (PracticeAttempt attempt in practice.Attempts)
+                foreach (PracticeAttempt attempt in practice.AllAttempts)
                 {
                     if (attempt == null) continue;
                     PracticeEngineSnapshot engine;
