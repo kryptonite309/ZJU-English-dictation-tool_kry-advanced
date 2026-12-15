@@ -59,15 +59,32 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Measure-Flow.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Run-UpgradeRoundTrip.ps1 -PreviousExe 'C:\QA\v1.4.3\main.exe'
 ```
 
-## 正式版 v2.0.0 发布留档
+## v2.1.0 正式版打包
 
-以下打包命令对应 v2.0.0 标签，当前体验分支不生成 GitHub 发布包。
+在公开源码根目录运行。完整回归会打印一个全新的 `Kry-Regression-…` 目录，使用其中经过回归验证的程序打包。将下例中的路径改为该次测试输出路径。
 
 ```powershell
-powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\package.ps1 -ReleaseBinary .\_build\main.exe -CheckExplorer
-powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\Check-Package.ps1 -CheckExplorer
+$qa = 'C:\QA\Kry-Regression-example'
+$report = Get-Content -LiteralPath "$qa\result.json" -Raw | ConvertFrom-Json
+$exe = Join-Path $qa '_build\main.exe'
+if ($report.skipVideo -or $report.isolatedPreview -or $report.passed.Count -ne 21 -or
+    (Get-FileHash -LiteralPath $exe).Hash -ne $report.executableSha256) { throw '请检查正式版回归结果' }
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\package.ps1 -ReleaseBinary $exe -CheckExplorer
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\Check-Package.ps1 -ReleaseBinary $exe -CheckExplorer
 ```
 
-以上命令从公开源码根目录运行。首次打包默认写入 `_build/packages/v2.0.0`，可通过 `-OutputDirectory` 指定其他目录。打包只读取文件清单内的公开词书、说明、保护标记和正式程序。更新器识别 `-upgrade.zip` 以及同一发布中的 `SHA256SUMS.txt`。验收脚本逐项检查 ZIP 内容、执行离线自检，模拟成功替换和失败回退。`-CheckExplorer` 还通过 Windows 资源管理器实际解压。
+默认写入 `_build/packages/v2.1.0`，可用 `-OutputDirectory` 指定其他目录。完整包与升级包共享同一程序。打包脚本按允许清单读取公开词书、说明和保护标记。检查时同时核对程序集版本、产品版本、入口点和体验版标志。公开词书、词性表和保护标记沿用 v2.0.0 的内容指纹。
+
+验收脚本检查压缩包内的每个条目，执行隔离自检，并模拟升级成功和失败回退。`-CheckExplorer` 还会通过 Windows 资源管理器实际解压。GitHub 正式发布时同时提供 `-full.zip`、`-upgrade.zip` 和 `SHA256SUMS.txt`。发布后重新下载到独立目录，指定该目录为 `-OutputDirectory` 再次执行检查。
+
+### 复现切题计时
+
+对 v2.0.0 和 v2.1.0 正式程序分别运行以下命令。每版三轮，交替顺序以减少其他任务对单一版本的影响。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Measure-Flow.ps1 -Exe $exe -Samples 20 -Warmup 3 -History 1200
+```
+
+在三个 `Archive/result.json` 的 `samples` 中排除 `warmup` 为真的条目，按 `mode` 分组。每组 60 个 `usableMs` 从小到大排序后取第 30 个和第 57 个值，分别作为中位数与第 95 百分位。发布说明按最邻近秩取值，保留一位小数。每次测试还会核对重新打开后的作答数与输入草稿。
 
 不得发布个人学习记录、备份、聊天、背景素材或调试产物。词性映射来源见 [第三方说明](THIRD_PARTY_NOTICES.md)，历次版本变化见 [更新日志](CHANGELOG.md)。

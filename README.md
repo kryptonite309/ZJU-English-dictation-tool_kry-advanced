@@ -1,27 +1,20 @@
 # 大英默写器 KRY 增强版
 
-> 当前分支提供 **v2.1.0-preview.3 本地体验版**。以下下载链接仍是已发布的 v2.0.0。体验版使用独立文件夹，学习记录和备份不会自动写回正式版。详见[开发说明](DEVELOPMENT.md)。
+**v2.1.0 正式版 · Windows x64**　支持离线学习、跨书选单元和错题循环。日常练习、判题和统计在本机完成。基于 [Lucent-Snow 的 ZJU 大英默写器](https://github.com/Lucent-Snow/ZJU-English-dictation-tool) 开发，与原项目没有官方关联。
 
-### 体验版快速上手
+[下载完整包](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.1.0/ZJU-English-dictation-tool_kry-advanced-v2.1.0-full.zip) · [下载升级包](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.1.0/ZJU-English-dictation-tool_kry-advanced-v2.1.0-upgrade.zip) · [SHA-256 校验值](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.1.0/SHA256SUMS.txt) · [GitHub Release](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/tag/v2.1.0)
 
-- 在「设置 → 自由练习 → 答题选项 → 答错后」选「列表末尾重练」，按 Ctrl + S 保存。答错后看订正，按 Enter 继续。原题会排到本轮末尾，再错就再次排到末尾。也可选「立即重练」或「不再重练」。已有存档保留原来的选择，新设置从下一次作答生效。
-- 答错后，绿色显示正确答案，红色标出你的错误输入。答对后直接进入下一题，进度条用绿色提示「正确」或「订正成功」。
-- 在「设置 → 自由练习」把来源设为「词书与单元」。左边换书，右边勾单元。每本书会保留自己的勾选，右上方显示合计。按 Ctrl + S 保存，新范围在下一轮生效。进行中的练习保留原题和草稿。
-- 想连选一段，可以先点「清空全部」，勾选起点，例如 book2 的 unit8-1。切到 book3，按住 Shift 点击 unit1-2，即可选中两本书交界处的四个单元。先取消起点再按住 Shift 点终点，可以连续取消。
-- 顺序练习按词书、单元的自然顺序出题。「单元内随机」分别打乱各单元，「范围内随机」将所选词书一起打乱。同一个词只出一道普通拼写题，例句填空保留不同例句。
-- 在「设置 → 外观」点选经典黑白、夜蓝、暖杏或薄荷，先看预览，按 Ctrl + S 保存。关闭「显示壁纸和视频背景」可以暂停使用壁纸，原文件和自定义排版保留。
-- 按 Ctrl + F 在设置里搜索「词组」「配色」或「动效」。每天要完成的词数在「每日计划」，词组判定在「答题与归档」。展开「计时与动效」可减少动画。
-- 主页「帮助」提供五步新手教程。演练例句、词组、暂停和收藏时不会改变真实列表或学习统计。
+**[从 v1.4.3 到 v2.1.0 的详细更新与升级指南](RELEASE_NOTES_v2.1.0.md)**　包含跨书练习示例、词组判定对照表、学习中心、实测响应时间与存档保护步骤。已有 v1.4.3 或 v2.0.0 可直接升级。
 
-### 正式版下载
+## v2.1.0 先试这三处
 
-**v2.0.0** 面向 Windows x64，支持从新词预习到错题复盘的离线练习。程序使用 C#、Windows Forms、WPF 和系统自带的 .NET Framework 组件。基于 [Lucent-Snow 的 ZJU 大英默写器](https://github.com/Lucent-Snow/ZJU-English-dictation-tool) 开发，与原项目没有官方关联。
-
-[下载完整包](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.0.0/ZJU-English-dictation-tool_kry-advanced-v2.0.0-full.zip) · [下载升级包](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.0.0/ZJU-English-dictation-tool_kry-advanced-v2.0.0-upgrade.zip) · [SHA-256 校验值](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.0.0/SHA256SUMS.txt) · [本版更新](RELEASE_NOTES_v2.0.0.md)
+- **跨书练习**　在「设置 → 自由练习」选择「词书与单元」，分别勾选不同词书里的单元。也可先勾选 book2 的 unit8-1，再切到 book3，按住 Shift 点 unit1-2，连续选中四个单元。新范围从下一轮生效。
+- **错题留到最后**　在同页「答题选项 → 答错后」选「列表末尾重练」，按 Ctrl + S 保存。从下次作答起，答错后可按 Enter 继续，原题会排到本轮末尾。重练仍错就再排一次。也可选「立即重练」或「不再重练」。
+- **反馈与外观**　绿色显示正确答案，红色标记错误输入，答对后直接进入下一题。设置里按 Ctrl + F 搜索，进入「外观」预览经典黑白、夜蓝、暖杏或薄荷。关闭「显示壁纸和视频背景」会保留原文件。主页「帮助」可回放五步新手教程。
 
 ## 开始学习
 
-**第一次使用** 请把完整包解压到可写的新文件夹，双击 `main.exe`。程序和 `data` 文件夹应在同一层。内含 book2 和 book3 共 32 个单元、1,550 条词条。完整包采用深色界面，省去视频壁纸。朗读与听写调用本机英语语音，缺少语音时可先用拼写和例句。
+**第一次使用** 运行需要 .NET Framework 4.8。请把完整包解压到可写的新文件夹，双击 `main.exe`。程序和 `data` 文件夹应在同一层。内含 book2 和 book3 共 32 个单元、1,550 条词条。完整包采用深色界面，省去视频壁纸。朗读与听写调用本机英语语音，缺少语音时可先用拼写和例句。
 
 **已有学习记录** 请先阅读下方的升级步骤，使用升级包或软件内更新。
 
@@ -59,9 +52,11 @@
 ## 升级和保护记录
 
 1. 退出原程序，将整个文件夹另存一份。为升级备份预留空间，尤其是使用视频壁纸时。
-2. v1.4.1 和 v1.4.3 可以从「设置 → 程序更新」检查更新。v1.4.0 及更早版本建议手动升级。新安装默认关闭启动联网检查，原有用户保留原设置。
+2. v1.4.1、v1.4.3 和 v2.0.0 可以从「设置 → 程序更新」检查更新。v1.4.0 及更早版本建议手动升级。新安装默认关闭启动联网检查，原有用户保留原设置。
 3. 手动升级时，先把升级包解压到临时目录，只把 `main.exe` 复制到原目录。原来的 `data`、学习记录、壁纸和备份全部保留。若缺少 `data/preserve-archived-progress-v1.4.0.flag`，从升级包补入即可。
 4. 从原目录启动。v2 首次检测到老记录时会先建立一份独立的手动备份。核对当前列表、草稿、收藏和学习统计。
+
+如果还在使用独立体验版，保留各自的完整目录。两边的进度、设置和备份独立保存，不会自动合并。
 
 ### 数据放在哪里
 

@@ -1,0 +1,41 @@
+﻿大英默写器 KRY 增强版 v2.1.0  |  初次使用
+
+1. 在 Windows 64 位系统中右键点击完整包，选择“全部解压”，放到可写的新文件夹。
+2. 确认 main.exe 与 data 在同一层，双击 main.exe。可从主界面「帮助」重新体验五步教程。
+3. 首次练习可在「设置 → 自由练习」选择「词书与单元」。左边换书，右边勾选单元。按住 Shift 点击末项可跨书连选。
+4. 在「答题选项 → 答错后」选择立即重练、列表末尾重练或不再重练。按 Ctrl + S 保存。在主页选择自由练习，按 Enter 进入。
+5. 例句要写出句中的实际词形。留空按 Enter 看提示，写好按 Enter 提交。答错后先看订正，再按 Enter 继续。绿色显示正确答案，红色标记错误输入。
+6. 按 Esc 暂停。Ctrl + J 打开学习中心，可查看每日目标、智能复习、拼写复盘、学习足迹，也能导入个人词书。
+
+默认配色为经典黑白。可在「设置 → 外观」预览其他配色，在设置中按 Ctrl + F 搜索选项。
+主学习功能可离线使用。运行需要 .NET Framework 4.8，听写与朗读使用本机英文语音。
+请保留整个程序文件夹。迁移前退出程序，再把文件夹完整复制到新位置。
+已有学习记录请使用升级包。完整包不含个人记录和背景视频。
+
+详细更新与迁移说明
+https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/blob/v2.1.0/RELEASE_NOTES_v2.1.0.md
+
+数据来源
+book2 和 book3 来自课程教材，供校内非商业学习交流，权利归相应权利人。
+词性映射取自 ECDICT，经精简和校对。项目地址 https://github.com/pangdahua/ECCEDICT
+
+MIT License
+Copyright (c) 2025 Linwei
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
