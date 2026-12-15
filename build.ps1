@@ -72,6 +72,7 @@ if ($StabilityTests) {
     /reference:"$windowsFormsIntegration" `
     /reference:"$systemXaml" `
     @target `
+    "$sourceDirectory\ProgressReview.cs" `
     "$sourceDirectory\LearningCenter.cs" `
     "$sourceDirectory\PracticeLaunch.cs" `
     "$sourceDirectory\SpellingCoach.cs" `

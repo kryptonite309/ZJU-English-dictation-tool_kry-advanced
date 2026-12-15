@@ -15,7 +15,7 @@ namespace EnglishDictationTool
         private readonly DataLoader loader;
         private readonly LearningLedger ledger;
         private readonly AppearanceStore appearance;
-        private readonly GoalProgress today;
+        private GoalProgress today;
         private readonly List<CenterButton> links = new List<CenterButton>();
         public List<WordEntry> Selection { get; private set; }
         public string Mode { get; private set; }
@@ -54,6 +54,15 @@ namespace EnglishDictationTool
                 Kind = "coach";
                 SpellingCoach.Show(this, this.study, this.practice, this.notebooks, this.loader, SelectDrill);
             });
+            AddLink("学习足迹与目标", "12 周热力图、目标与备考计划", Color.FromArgb(120,206,255), delegate
+            {
+                using (var insights = new ProgressReviewForm(this.study, this.loader, ledger))
+                    if (insights.ShowDialog(this) == DialogResult.OK)
+                    {
+                        today = ledger.Snapshot(DateTime.Now);
+                        Invalidate();
+                    }
+            });
             AddLink("学习统计", "查看学习记录和历史列表", Color.FromArgb(163, 184, 255), delegate
             {
                 using (var stats = new StatisticsForm(this.study, this.practice, this.appearance)) stats.ShowDialog(this);
@@ -86,7 +95,7 @@ namespace EnglishDictationTool
         {
             if (links == null || links.Count == 0) return;
             int spacing = 12;
-            int h = Math.Max(62, Math.Min(117, (ContentHeight - (links.Count - 1) * spacing) / links.Count));
+            int h = Math.Max(50, Math.Min(117, (ContentHeight - (links.Count - 1) * spacing) / links.Count));
             for (int i = 0; i < links.Count; i++)
                 links[i].SetBounds(ClientSize.Width - Pad - LinkWidth, ContentTop + i * (h + spacing), LinkWidth, h);
         }
@@ -190,7 +199,7 @@ namespace EnglishDictationTool
             RewardVisuals.DrawText(g, Text, new Rectangle(left,y-28,Width-left-12,31),
                 Math.Min(21, Height / 4 + 2), Theme.Text,true,TextFormatFlags.Left);
             RewardVisuals.DrawText(g, note, new Rectangle(left,y+4,Width-left-10,23),
-                Width < 300 ? 13 : 15,RewardVisuals.Subtle,false,TextFormatFlags.Left);
+                Width < 310 ? 12 : 15,RewardVisuals.Subtle,false,TextFormatFlags.Left);
         }
     }
 }

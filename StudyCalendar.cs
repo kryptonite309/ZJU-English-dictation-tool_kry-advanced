@@ -21,6 +21,7 @@ namespace EnglishDictationTool
         }
 
         private readonly StudyStore store;
+        private readonly LearningLedger ledger;
         private AppearanceStore appearance;
         private Image backgroundImage;
         private VideoBackground video;
@@ -31,11 +32,13 @@ namespace EnglishDictationTool
 
         public DateTime SelectedDate { get { return selected; } }
 
-        public StudyCalendarView(StudyStore study, AppearanceStore appearanceStore)
+        public StudyCalendarView(StudyStore study, AppearanceStore appearanceStore, LearningLedger activity = null)
         {
             store = study;
-            month = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
-            selected = DateTime.Today;
+            ledger = activity ?? new LearningLedger(study, null);
+            ledger.Sync();
+            selected = StudyStore.StudyDay(DateTime.Now);
+            month = new DateTime(selected.Year, selected.Month, 1);
             Width = 1060; Height = 740;
             MinimumSize = Size.Empty;
             DoubleBuffered = true;
@@ -175,15 +178,13 @@ namespace EnglishDictationTool
         {
             string key = day.ToString("yyyy-MM-dd");
             var lists = store.Lists.Where(x => x.studyDate == key).ToList();
-            Func<string, int> count = kind => lists.Where(x => x.kind == kind)
-                .Sum(x => x.items.Count(y => y.firstAnsweredAt != DateTime.MinValue
-                    && StudyStore.StudyDayKey(y.firstAnsweredAt) == key));
-            int learned = count("new"), reviewed = count("list_review"), problems = count("problem_review");
+            LearningDay record = ledger.ForDay(day);
+            int learned = record.Practiced("new"), reviewed = record.Practiced("list_review"),
+                problems = record.Practiced("problem_review");
             bool inMonth = day.Month == month.Month && day.Year == month.Year;
             bool chosen = day.Date == selected.Date;
             bool hoveredNow = day.Date == hovered.Date;
-            bool hasRecord = learned + reviewed + problems > 0 || lists.Any(x =>
-                (x.history != null && x.history.Any(h => h.answeredAt != DateTime.MinValue)) || x.activeMilliseconds > 0);
+            bool hasRecord = record.Attempts > 0 || lists.Any(x => x.activeMilliseconds > 0);
             int alpha = !inMonth ? 95 : hoveredNow ? 232 : learned + reviewed + problems > 0 ? 212 : 182;
             using (GraphicsPath path = ModernUI.Round(rect, 9))
             {
@@ -211,7 +212,7 @@ namespace EnglishDictationTool
                     TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter
                     | TextFormatFlags.NoPadding);
             }
-            if (day.Date == DateTime.Today)
+            if (day.Date == StudyStore.StudyDay(DateTime.Now))
             {
                 using (Brush today = new SolidBrush(ModernUI.Accent))
                     graphics.FillEllipse(today, rect.Right - 18, rect.Y + 9, 7, 7);

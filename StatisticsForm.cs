@@ -40,16 +40,19 @@ namespace EnglishDictationTool
                     && (!from.HasValue || parsed.Date >= from.Value.Date)
                     && (!through.HasValue || parsed.Date <= through.Value.Date);
             };
+            var moduleDays = new HashSet<string>(StringComparer.Ordinal);
             foreach (StudyList list in store.Lists)
             {
-                int words = (list.items ?? new List<StudyItem>()).Count(x =>
-                    include(x.firstAnsweredAt));
-                if (list.kind == "new") result.newWords += words;
-                else if (list.kind == "list_review") result.listReviewWords += words;
-                else if (list.kind == "problem_review") result.problemReviewWords += words;
                 foreach (StudyTask task in (list.history ?? new List<StudyTask>()).Where(x =>
                     x != null && !x.skipped && !x.mastered && include(x.answeredAt)))
                 {
+                    if (task.word != null && moduleDays.Add(list.kind + "\u001f" +
+                        StudyStore.StudyDayKey(task.answeredAt) + "\u001f" + DataLoader.WordKey(task.word)))
+                    {
+                        if (list.kind == "new") result.newWords++;
+                        else if (list.kind == "list_review") result.listReviewWords++;
+                        else if (list.kind == "problem_review") result.problemReviewWords++;
+                    }
                     result.attempts++;
                     if (task.correct) result.correct++;
                     bool first = !task.replay && task.attempt <= 1;
@@ -162,6 +165,7 @@ namespace EnglishDictationTool
         private readonly FlowLayoutPanel cards;
         private readonly StatisticsChart chart;
         private readonly StudyCalendarView calendar;
+        private readonly LearningLedger ledger;
         private readonly Label dailySummary;
         private readonly ListView dailyLists;
         private readonly TabControl tabs;
@@ -227,7 +231,8 @@ namespace EnglishDictationTool
             calendarLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 50));
             calendarLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 20));
             calendarPage.Controls.Add(calendarLayout);
-            calendar = new StudyCalendarView(store, appearance) { Dock = DockStyle.Fill };
+            ledger = new LearningLedger(store,practice);
+            calendar = new StudyCalendarView(store, appearance, ledger) { Dock = DockStyle.Fill };
             calendar.SelectedDateChanged += delegate { RefreshDay(); };
             calendarLayout.Controls.Add(calendar, 0, 0);
             dailySummary = new Label { Dock = DockStyle.Fill, Font = new Font("Segoe UI", 11,
@@ -275,8 +280,8 @@ namespace EnglishDictationTool
             DateTime? from = range == "today" ? today : range == "7" ? today.AddDays(-6)
                 : range == "30" ? today.AddDays(-29) : (DateTime?)null;
             StudyStatisticsSnapshot value = StudyStatistics.Calculate(store, practice, from, today);
-            cards.Controls.Clear();
-            AddCard("新学", value.newWords.ToString(), "完成首次作答的单词");
+            while (cards.Controls.Count > 0) cards.Controls[0].Dispose();
+            AddCard("新学", value.newWords.ToString(), "按学习日去重的作答词数");
             AddCard("列表复习", value.listReviewWords.ToString(), "历史列表作答单词");
             AddCard("错题复习", value.problemReviewWords.ToString(), "错题与易错词作答");
             AddCard("自由练习", value.freeAttempts.ToString(), "自由练习作答次数");
@@ -298,13 +303,14 @@ namespace EnglishDictationTool
         private void RefreshDay()
         {
             string date = calendar.SelectedDate.ToString("yyyy-MM-dd");
-            List<StudyList> lists = store.Lists.Where(x => x.studyDate == date).OrderBy(x => x.createdAt).ToList();
-            Func<string, int> count = kind => lists.Where(x => x.kind == kind)
-                .Sum(x => x.items.Count(y => y.firstAnsweredAt != DateTime.MinValue
-                    && StudyStore.StudyDayKey(y.firstAnsweredAt) == date));
-            dailySummary.Text = date + "    新学 " + count("new") + "    列表复习 "
-                + count("list_review") + "    错题复习 " + count("problem_review")
-                + "    新学列表 " + lists.Count(x => x.kind == "new") + " 个";
+            List<StudyList> lists = store.Lists.Where(x => x.studyDate == date ||
+                (x.history != null && x.history.Any(t => t != null && !t.mastered && !t.skipped
+                    && StudyStore.StudyDay(t.answeredAt) == calendar.SelectedDate.Date)))
+                .OrderBy(x => x.createdAt).ToList();
+            var day = ledger.ForDay(calendar.SelectedDate);
+            dailySummary.Text = date + "    新学 " + day.Practiced("new") + "    列表复习 "
+                + day.Practiced("list_review") + "    错题复习 " + day.Practiced("problem_review")
+                + "    自由练习 " + day.Practiced("free") + "    共答对 " + day.Words + " 词";
             dailyLists.Items.Clear();
             foreach (StudyList list in lists)
             {

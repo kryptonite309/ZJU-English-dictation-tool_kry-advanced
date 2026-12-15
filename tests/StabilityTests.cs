@@ -268,8 +268,29 @@ namespace EnglishDictationTool
             var restored = new LearningLedger(new StudyStore(dir,loader,notebooks),new PracticeStore(dir));
             Check(restored.Snapshot(after).Words == 1 && restored.Snapshot(after).Target == 2, "relaunch");
             Check(restored.Snapshot(after.AddDays(2)).Streak == 0, "activity gap");
+            var stats = StudyStatistics.Calculate(study,practice,after.Date,after.Date);
+            Check(stats.newWords == 1 && stats.freeAttempts == 1 && stats.attempts == 3,
+                "calendar and daily counts use actual answer time");
+            Check(ExamPace.Parse("bad") == null && ExamPace.Parse("2028-02-29").HasValue &&
+                ExamPace.Describe(after.Date,after.Date.AddDays(3),10).Contains("4 词") &&
+                ExamPace.Describe(after.Date,after.Date,10).Contains("今天") &&
+                ExamPace.Describe(after.Date,after.Date.AddDays(-1),10).Contains("已过"),
+                "exam pace rounds up and handles past / same day");
             Check(StudyStore.StudyDay(after.ToUniversalTime()) == after.Date
                 && StudyStore.StudyDay(DateTime.MinValue) == DateTime.MinValue, "UTC and zero sentinel");
+            using (var planner = new ProgressReviewForm(study,loader,ledger))
+            {
+                ShowOffscreen(planner);
+                Field<NumericUpDown>(planner,"goal").Value = 33;
+                var exam = Field<DateTimePicker>(planner,"exam");
+                exam.Checked = true;
+                exam.Value = after.Date.AddDays(10);
+                Call(planner,"SavePlan");
+            }
+            var goalSettings = new StudyStore(dir,loader,notebooks).Settings;
+            Check(goalSettings.dailyWordGoal == 33 && goalSettings.examBook == "book-test"
+                && ExamPace.Parse(goalSettings.examDay) == after.Date.AddDays(10)
+                && goalSettings.newCount == 20, "exam settings persist without changing extraction quota");
             var serializer = new JavaScriptSerializer();
             var info = serializer.Deserialize<BackupInfo>(serializer.Serialize(new BackupInfo { createdAt = after }));
             Check(info.createdAt == after, "backup interval uses the same time base after reload");
@@ -325,6 +346,12 @@ namespace EnglishDictationTool
                 {
                     ShowOffscreen(center); Capture(center,"center");
                     center.ClientSize = new Size(790, 528); Pump(120); Capture(center,"center-compact");
+                }
+                using (var insights = new ProgressReviewForm(study, Field<DataLoader>(form,"loader"),
+                    Field<LearningLedger>(form,"ledger")))
+                {
+                    ShowOffscreen(insights); Capture(insights,"insights");
+                    insights.ClientSize = new Size(790, 532); Pump(100); Capture(insights,"insights-compact");
                 }
                 using (var summary = new SessionSummaryView(
                     new SessionSummary { title = "本次学习完成", module = "历史列表复习", words = 20,

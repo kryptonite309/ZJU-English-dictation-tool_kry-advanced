@@ -88,6 +88,9 @@ namespace EnglishDictationTool
         private readonly string migrationBackupPath;
         private readonly string projectRoot;
         private NotebookState state;
+        private List<NotebookRecord> indexedRecords;
+        private readonly Dictionary<string, NotebookRecord> byWord = new Dictionary<string, NotebookRecord>();
+        private int indexedCount;
 
         public event EventHandler Changed;
 
@@ -406,7 +409,7 @@ namespace EnglishDictationTool
             if (current != null)
             {
                 if (before == null && !current.favorite && current.problemDrawCount == 0)
-                    state.records.Remove(current);
+                { state.records.Remove(current); indexedRecords = null; }
                 else
                 {
                     NotebookRecord old = before ?? new NotebookRecord { notebook = Notebooks.None };
@@ -622,14 +625,30 @@ namespace EnglishDictationTool
                 record.lastEditedAt = DateTime.Now;
             }
             state.records.RemoveAll(item => item.notebook == Notebooks.Wrong && !item.favorite);
+            indexedRecords = null;
             Save();
         }
 
         private NotebookRecord FindRecord(WordEntry word)
         {
             string key = DataLoader.WordKey(word);
-            return key.Length == 0 ? null : state.records.FirstOrDefault(item =>
-                DataLoader.WordKey(item.word) == key);
+            if (key.Length == 0) return null;
+            // Records are append-only between removals and snapshot replacements.
+            // Rebuilding the index never changes order, favorite folders or counters.
+            if (!Object.ReferenceEquals(state.records, indexedRecords) || indexedCount > state.records.Count)
+            {
+                indexedCount = 0;
+                byWord.Clear();
+                indexedRecords = state.records;
+            }
+            while (indexedCount < state.records.Count)
+            {
+                NotebookRecord record = state.records[indexedCount++];
+                string name = DataLoader.WordKey(record.word);
+                if (!byWord.ContainsKey(name)) byWord.Add(name, record);
+            }
+            NotebookRecord result;
+            return byWord.TryGetValue(key, out result) ? result : null;
         }
 
         private void AddRecent(WordEntry word)

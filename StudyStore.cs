@@ -16,6 +16,8 @@ namespace EnglishDictationTool
         public bool fuzzyAnswers { get; set; }
         public bool strictPhrases { get; set; }
         public int dailyWordGoal { get; set; }
+        public string examDay { get; set; }
+        public string examBook { get; set; }
         public bool reduceMotion { get; set; }
         public bool newExample { get; set; }
         public bool newDictation { get; set; }
@@ -775,38 +777,35 @@ namespace EnglishDictationTool
 
         public List<StudyWord> AllWords()
         {
-            List<StudyWord> result = new List<StudyWord>();
+            // Preserve book / unit order and per-book identity without repeatedly
+            // scanning every previous word as a large imported dictionary grows.
+            var result = new List<StudyWord>();
+            var stored = new Dictionary<string,StudyWord>(StringComparer.Ordinal);
+            foreach (StudyWord entry in state.words)
+            {
+                if (entry == null || entry.word == null || string.IsNullOrEmpty(entry.book)) continue;
+                string key = entry.book + "\u001f" + DataLoader.WordKey(entry.word);
+                if (!stored.ContainsKey(key)) stored.Add(key, entry);
+            }
             foreach (string book in loader.GetAvailableBooks())
             {
+                var seen = new Dictionary<string,StudyWord>(StringComparer.Ordinal);
                 foreach (string unit in loader.GetUnitsForBook(book))
-                {
                     foreach (WordEntry word in loader.LoadWordList(book, new[] { unit }))
                     {
-                        StudyWord inResult = result.FirstOrDefault(x => x.book == book
-                            && DataLoader.WordKey(x.word) == DataLoader.WordKey(word));
-                        if (inResult != null)
+                        string key = book + "\u001f" + DataLoader.WordKey(word);
+                        StudyWord entry;
+                        if (seen.TryGetValue(key, out entry))
                         {
-                            inResult.word = DataLoader.MergeWordEntry(new[] { inResult.word, word });
+                            entry.word = DataLoader.MergeWordEntry(new[] { entry.word, word });
                             continue;
                         }
-                        StudyWord existing = state.words.FirstOrDefault(x => x.book == book
-                            && DataLoader.WordKey(x.word) == DataLoader.WordKey(word));
-                        if (existing == null)
-                        {
-                            existing = new StudyWord
-                            {
-                                word = word, book = book, unit = unit,
-                                acceptedAnswers = new List<string>()
-                            };
-                        }
-                        else if (string.IsNullOrEmpty(existing.book))
-                        {
-                            existing.book = book;
-                            existing.unit = unit;
-                        }
-                        result.Add(existing);
+                        if (!stored.TryGetValue(key, out entry))
+                            entry = new StudyWord { word = word, book = book, unit = unit,
+                                acceptedAnswers = new List<string>() };
+                        seen.Add(key, entry);
+                        result.Add(entry);
                     }
-                }
             }
             return result;
         }
@@ -815,6 +814,8 @@ namespace EnglishDictationTool
         {
             foreach (StudyWord word in state.words.Where(x => string.Equals(x.book, oldName,
                 StringComparison.OrdinalIgnoreCase))) word.book = newName;
+            if (string.Equals(state.settings.examBook, oldName, StringComparison.OrdinalIgnoreCase))
+                state.settings.examBook = newName;
             if (string.Equals(state.settings.freeBook, oldName, StringComparison.OrdinalIgnoreCase))
                 state.settings.freeBook = newName;
             if (state.settings.defaultBookCounts != null)
