@@ -14,6 +14,9 @@ namespace EnglishDictationTool
         public int problemCount { get; set; }
         public bool randomExtraction { get; set; }
         public bool fuzzyAnswers { get; set; }
+        public bool strictPhrases { get; set; }
+        public int dailyWordGoal { get; set; }
+        public bool reduceMotion { get; set; }
         public bool newExample { get; set; }
         public bool newDictation { get; set; }
         public bool newSpelling { get; set; }
@@ -79,7 +82,7 @@ namespace EnglishDictationTool
         {
             return new StudySettings
             {
-                newCount = 20, listCount = 4, problemCount = 15,
+                newCount = 20, listCount = 4, problemCount = 15, dailyWordGoal = 20,
                 randomExtraction = false, fuzzyAnswers = false,
                 newExample = false, newDictation = false, newSpelling = true,
                 listExample = false, listDictation = false, listSpelling = true,
@@ -129,8 +132,10 @@ namespace EnglishDictationTool
         public WordEntry word { get; set; }
         public string book { get; set; }
         public string unit { get; set; }
-        public DateTime firstExtractedAt { get; set; }
-        public DateTime priorityAt { get; set; }
+        private DateTime _firstExtractedAt;
+        public DateTime firstExtractedAt { get { return _firstExtractedAt; } set { _firstExtractedAt = LocalClock.At(value); } }
+        private DateTime _priorityAt;
+        public DateTime priorityAt { get { return _priorityAt; } set { _priorityAt = LocalClock.At(value); } }
         public List<string> acceptedAnswers { get; set; }
     }
 
@@ -144,7 +149,8 @@ namespace EnglishDictationTool
         public bool exampleComplete { get; set; }
         public bool dictationComplete { get; set; }
         public bool spellingComplete { get; set; }
-        public DateTime firstAnsweredAt { get; set; }
+        private DateTime _firstAnsweredAt;
+        public DateTime firstAnsweredAt { get { return _firstAnsweredAt; } set { _firstAnsweredAt = LocalClock.At(value); } }
         public bool carriedOver { get; set; }
     }
 
@@ -157,7 +163,8 @@ namespace EnglishDictationTool
         public List<string> exampleAnswers { get; set; }
         public bool replay { get; set; }
         public int attempt { get; set; }
-        public DateTime answeredAt { get; set; }
+        private DateTime _answeredAt;
+        public DateTime answeredAt { get { return _answeredAt; } set { _answeredAt = LocalClock.At(value); } }
         public bool correct { get; set; }
         public string submittedAnswer { get; set; }
         public bool skipped { get; set; }
@@ -169,7 +176,8 @@ namespace EnglishDictationTool
     {
         public string id { get; set; }
         public string kind { get; set; }
-        public DateTime createdAt { get; set; }
+        private DateTime _createdAt;
+        public DateTime createdAt { get { return _createdAt; } set { _createdAt = LocalClock.At(value); } }
         public string studyDate { get; set; }
         public string lastActiveStudyDate { get; set; }
         public string status { get; set; }
@@ -664,6 +672,8 @@ namespace EnglishDictationTool
         }
         public static DateTime StudyDay(DateTime when)
         {
+            when = LocalClock.At(when);
+            if (when.Date == DateTime.MinValue) return DateTime.MinValue;
             return when.TimeOfDay < new TimeSpan(4, 1, 0) ? when.Date.AddDays(-1) : when.Date;
         }
         public static string StudyDayKey(DateTime when)
@@ -724,6 +734,7 @@ namespace EnglishDictationTool
         private static void NormalizeSettings(StudySettings settings)
         {
             if (settings == null) return;
+            if (settings.dailyWordGoal < 1 || settings.dailyWordGoal > 9999) settings.dailyWordGoal = 20;
             if (settings.favoriteKey == 0) settings.favoriteKey = (int)(System.Windows.Forms.Keys.Control
                 | System.Windows.Forms.Keys.L);
             if (settings.freeSource != "favorites") settings.freeSource = "units";
@@ -861,35 +872,26 @@ namespace EnglishDictationTool
         public List<string> AcceptedAnswers(WordEntry word)
         {
             string original = DataLoader.Sanitize(word == null ? string.Empty : word.english);
-            if (!state.settings.fuzzyAnswers) return new List<string> { NormalizeAnswer(original) };
-            List<string> answers = new List<string> { NormalizeAnswer(original) };
-            string[] choices = original.Split('/');
-            if (choices.Length > 1)
+            bool phrase = PhraseAnswers.IsPhrase(original);
+            bool expand = phrase ? !state.settings.strictPhrases : state.settings.fuzzyAnswers;
+            List<string> answers = expand ? PhraseAnswers.Expand(original)
+                : new List<string> { NormalizeAnswer(original) };
+            if (state.settings.fuzzyAnswers)
             {
-                string lead = choices[0].Trim();
-                answers.Add(NormalizeAnswer(lead));
-                for (int i = 1; i < choices.Length; i++)
-                {
-                    string variant = choices[i].Trim();
-                    if (variant.Length == 0) continue;
-                    answers.Add(NormalizeAnswer(variant));
-                    string[] leadWords = lead.Split(' ');
-                    if (leadWords.Length > 1 && !variant.Contains(" "))
-                        answers.Add(NormalizeAnswer(string.Join(" ", leadWords.Take(leadWords.Length - 1)) + " " + variant));
-                    string[] variantWords = variant.Split(' ');
-                    if (leadWords.Length == 1 && variantWords.Length > 1)
-                        answers.Add(NormalizeAnswer(lead + " " +
-                            string.Join(" ", variantWords.Skip(1))));
-                }
+                StudyWord record = FindWord(word);
+                if (record != null && record.acceptedAnswers != null)
+                    answers.AddRange(record.acceptedAnswers.Select(NormalizeAnswer));
             }
-            StudyWord record = FindWord(word);
-            if (record != null && record.acceptedAnswers != null) answers.AddRange(record.acceptedAnswers);
             return answers.Where(x => x.Length > 0).Distinct().ToList();
         }
 
         public bool IsCorrect(WordEntry word, string input)
         {
-            return AcceptedAnswers(word).Contains(NormalizeAnswer(input));
+            if (word == null || string.IsNullOrWhiteSpace(input)) return false;
+            List<string> answers = AcceptedAnswers(word);
+            if (answers.Contains(NormalizeAnswer(input))) return true;
+            return !state.settings.strictPhrases && PhraseAnswers.IsPhrase(word.english)
+                && PhraseAnswers.Matches(input, answers);
         }
 
         public bool IsCorrect(WordEntry word, string input, string mode,
@@ -905,7 +907,12 @@ namespace EnglishDictationTool
                 if (record != null && record.acceptedAnswers != null)
                     answers.AddRange(record.acceptedAnswers.Select(NormalizeAnswer));
             }
-            return answers.Distinct().Contains(NormalizeAnswer(input));
+            if (string.IsNullOrWhiteSpace(input)) return false;
+            if (answers.Contains(NormalizeAnswer(input))) return true;
+            if (state.settings.strictPhrases) return false;
+            string typed = PhraseAnswers.Typography(input);
+            return typed.Length > 0 && answers.Any(x => PhraseAnswers.IsPhrase(x)
+                && PhraseAnswers.Typography(x) == typed);
         }
 
         public StudyList ExtractNew(Dictionary<string, int> quotas, DateTime now)
@@ -1500,12 +1507,7 @@ namespace EnglishDictationTool
                 return values.Where(x => !string.IsNullOrWhiteSpace(x))
                     .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             }
-            StudyWord record = FindWord(task.word);
-            List<string> accepted = new List<string> { GameEngine.CleanEnglish(task.word) };
-            if (state.settings.fuzzyAnswers && record != null && record.acceptedAnswers != null)
-                accepted.AddRange(record.acceptedAnswers);
-            return accepted.Where(x => !string.IsNullOrWhiteSpace(x))
-                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            return AcceptedAnswers(task.word);
         }
 
         public void SaveSessionState(string listId, string input, int revealStage,

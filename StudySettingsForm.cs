@@ -25,9 +25,9 @@ namespace EnglishDictationTool
         private readonly StudySettings draft;
         private readonly PronunciationSettings pronunciationDraft;
         private readonly Dictionary<string, NumericUpDown> quotas = new Dictionary<string, NumericUpDown>();
-        private NumericUpDown a, b, c, exampleTarget, dictationTarget, spellingTarget,
+        private NumericUpDown dailyGoal, a, b, c, exampleTarget, dictationTarget, spellingTarget,
             undoLimit, backupMinutes, backupKeep;
-        private CheckBox random, fuzzy, newExample, newDictation, newSpelling,
+        private CheckBox reduceMotion, random, fuzzy, relaxedPhrases, newExample, newDictation, newSpelling,
             listExample, listDictation, listSpelling, problemExample, problemDictation,
             problemSpelling, freeExample, freeDictation, freeSpelling, overlap, dueOnly,
             problemFreeExample, problemFreeDictation, problemFreeSpelling,
@@ -293,6 +293,12 @@ namespace EnglishDictationTool
             FlowLayoutPanel quantities = Section(page, "每日学习目标",
                 "三个部分可以分别进入；完成后再次进入会抽取下一批。", 318);
             RegisterGuideTarget("daily_plan", "每日计划", quantities.Parent);
+            dailyGoal = Number(draft.dailyWordGoal, 1, 9999);
+            reduceMotion = Check("减少动效，保留作答与达标提示", draft.reduceMotion);
+            FlowLayoutPanel goals = Section(page, "每日目标",
+                "每天 04:01 开始。所有模式共用，答对同一个词只计一次，订正也算。", 218);
+            goals.Controls.Add(Row("当天答对的不同词数", dailyGoal, 360));
+            goals.Controls.Add(reduceMotion);
             a = Number(draft.newCount, 0, 10000);
             b = Number(draft.listCount, 0, 10000);
             c = Number(draft.problemCount, 0, 10000);
@@ -381,7 +387,10 @@ namespace EnglishDictationTool
             page.Controls.Add(Row("错题转易错：听写首次答对次数", dictationTarget, 320));
             page.Controls.Add(Row("错题转易错：拼写首次答对次数", spellingTarget, 320));
             page.Controls.Add(Label("三个门槛需要同时满足；复现答对不计次数。单词仍只能通过手动“斩”进入已掌握。", 1000));
-            fuzzy = Check("模糊作答：合并词库原文、斜线变体与手动可接受答案", draft.fuzzyAnswers);
+            relaxedPhrases = Check("词组宽松判定（推荐）", !draft.strictPhrases);
+            page.Controls.Add(relaxedPhrases);
+            page.Controls.Add(Label("斜线选一项，括号可省略。可用代词替换 sb.、sth. 和 one’s。例句仍按句中词形判定，关闭后按原文判定。", 1000));
+            fuzzy = Check("额外接受手动答案和单词的斜线变体", draft.fuzzyAnswers);
             reviewFirstLetter = Check("自由错题拼写直接显示首字母", notebooks.ReviewFirstLetter);
             dueOnly = Check("仅从达到下方间隔天数的错题/易错词中抽取（默认关闭）", draft.reviewDueOnly);
             page.Controls.Add(fuzzy); page.Controls.Add(reviewFirstLetter); page.Controls.Add(dueOnly);
@@ -790,6 +799,8 @@ namespace EnglishDictationTool
                     StringSplitOptions.RemoveEmptyEntries).Select(x => int.Parse(x.Trim())).ToArray();
                 if (intervals.Length == 0 || intervals.Any(x => x < 0 || x > 3650))
                     throw new InvalidOperationException("复习间隔天数需为 0 到 3650 的整数。");
+                draft.dailyWordGoal = (int)dailyGoal.Value;
+                draft.reduceMotion = reduceMotion.Checked;
                 draft.newCount = (int)a.Value; draft.listCount = (int)b.Value;
                 draft.problemCount = (int)c.Value;
                 draft.randomExtraction = random.Checked; draft.allowOverlap = overlap.Checked;
@@ -823,6 +834,7 @@ namespace EnglishDictationTool
                 draft.exampleCorrectTarget = (int)exampleTarget.Value;
                 draft.dictationCorrectTarget = (int)dictationTarget.Value;
                 draft.spellingCorrectTarget = (int)spellingTarget.Value;
+                draft.strictPhrases = !relaxedPhrases.Checked;
                 draft.fuzzyAnswers = fuzzy.Checked; draft.reviewDays = intervals;
                 draft.reviewDueOnly = dueOnly.Checked;
                 draft.previewKey = previewValue; draft.exampleHintKey = exampleValue;
@@ -1032,7 +1044,7 @@ namespace EnglishDictationTool
                 HorizontalScrollbar = true, Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left };
             words.SelectedIndexChanged += delegate { ShowWord(); };
             Controls.Add(words);
-            Label help = new Label { Text = "每行一个可接受答案；只有开启模糊作答时生效。",
+            Label help = new Label { Text = "每行输入一个可接受答案。开启“额外接受手动答案”后生效。",
                 Location = new Point(455, 24), Width = 690, Height = 56,
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             Controls.Add(help);
@@ -1040,7 +1052,7 @@ namespace EnglishDictationTool
                 Multiline = true, ScrollBars = ScrollBars.Vertical,
                 Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
             Controls.Add(aliases);
-            Controls.Add(new Label { Text = "单词本原文和斜线展开结果无需重复填写。",
+            Controls.Add(new Label { Text = "已允许的词组变体无需重复填写。",
                 Location = new Point(455, 646), Width = 690, Height = 34,
                 Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right });
             Button save = Button("保存此词答案", delegate { Save(); });

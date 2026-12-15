@@ -162,7 +162,7 @@ namespace EnglishDictationTool
                     Chapter = 4, Surface = "utility", Target = "accepted_answers",
                     Title = "为具体单词补充答案",
                     Path = "设置 > 答题与归档 > 管理可接受答案",
-                    Description = "开启模糊作答后，可在这里补充允许答案。程序只会合并词库变体和手动答案，仍不会接受拼写错误。" },
+                    Description = "词组默认接受词库标注的完整变体。开启“额外接受手动答案”后，还能在这里添加其他写法。" },
                 new OnboardingStep {
                     Chapter = 5, Surface = "settings", RequiredAction = "settings_tab:快捷键",
                     Target = "tab:快捷键", Title = "找到快捷键设置",

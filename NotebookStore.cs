@@ -38,14 +38,18 @@ namespace EnglishDictationTool
         public int dictationCorrectCount { get; set; }
         public int spellingCorrectCount { get; set; }
         public int errorCount { get; set; }
-        public DateTime lastAnsweredAt { get; set; }
-        public DateTime lastEditedAt { get; set; }
+        private DateTime _lastAnsweredAt;
+        public DateTime lastAnsweredAt { get { return _lastAnsweredAt; } set { _lastAnsweredAt = LocalClock.At(value); } }
+        private DateTime _lastEditedAt;
+        public DateTime lastEditedAt { get { return _lastEditedAt; } set { _lastEditedAt = LocalClock.At(value); } }
         public bool favorite { get; set; }
         public List<string> favoriteFolderIds { get; set; }
         public int problemDrawCount { get; set; }
         public int problemLastDrawRound { get; set; }
-        public DateTime lastProblemAttemptAt { get; set; }
-        public DateTime lastProblemCompletedAt { get; set; }
+        private DateTime _lastProblemAttemptAt;
+        public DateTime lastProblemAttemptAt { get { return _lastProblemAttemptAt; } set { _lastProblemAttemptAt = LocalClock.At(value); } }
+        private DateTime _lastProblemCompletedAt;
+        public DateTime lastProblemCompletedAt { get { return _lastProblemCompletedAt; } set { _lastProblemCompletedAt = LocalClock.At(value); } }
         public string lastProblemResult { get; set; }
     }
 

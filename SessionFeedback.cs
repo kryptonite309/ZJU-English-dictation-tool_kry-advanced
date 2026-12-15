@@ -35,6 +35,8 @@ namespace EnglishDictationTool
         public int words;
         public int total;
         public int firstCorrect;
+        public int recovered;
+        public int bestRun;
         public bool manualEnd;
         public long milliseconds;
         public string Accuracy { get { return total == 0 ? "未进行有效作答" : (100d * firstCorrect / total).ToString("0.#") + "%"; } }
@@ -45,15 +47,15 @@ namespace EnglishDictationTool
         public static SessionSummary FromStudy(StudyList list)
         {
             var history = (list.history ?? new List<StudyTask>()).Where(x => x.word != null && !x.skipped && !x.mastered).ToList();
-            var all = history.Concat(list.tasks ?? new List<StudyTask>()).Concat(list.retries ?? new List<StudyTask>())
-                .Where(x => x.word != null && !x.skipped && !x.mastered).GroupBy(Key).ToList();
             return new SessionSummary { title = list.status == "ended" ? "本次学习已结束" : "本次学习完成",
                 module = list.kind == "new" ? "新学" : list.kind == "list_review" ? "历史列表复习" : "错题与易错词复习",
                 manualEnd = list.status == "ended",
                 words = list.items.Select(x => DataLoader.WordKey(x.word)).Distinct().Count(),
-                total = list.status == "ended" ? history.GroupBy(Key).Count() : all.Count,
+                total = history.GroupBy(Key).Count(),
                 firstCorrect = list.status == "ended" ? history.GroupBy(Key).Count(g => g.Any(x => x.correct))
                     : history.GroupBy(Key).Count(g => g.OrderBy(x => x.answeredAt).First().correct && !g.OrderBy(x => x.answeredAt).First().replay),
+                recovered = history.GroupBy(Key).Count(g => !g.First().correct && g.Any(t => t.correct)),
+                bestRun = LearningLedger.BestRun(history.Select(t => t.correct)),
                 milliseconds = list.activeMilliseconds };
         }
         public static SessionSummary FromPractice(PracticeSessionState session, IEnumerable<PracticeAttempt> attempts, bool manual)
@@ -66,7 +68,9 @@ namespace EnglishDictationTool
                     : session.kind == "favorites" ? "收藏夹练习" : "自由练习",
                 manualEnd = manual,
                 words = session.engine.deck.Select(DataLoader.WordKey).Distinct().Count(),
-                total = manual ? first.Count : session.engine.deck.Count,
+                recovered = answered.GroupBy(x => x.taskIndex).Count(g => !g.First().correct && g.Any(t => t.correct)),
+                bestRun = LearningLedger.BestRun(answered.Select(t => t.correct)),
+                total = first.Count,
                 firstCorrect = manual ? answered.GroupBy(x => x.taskIndex).Count(g => g.Any(x => x.correct))
                     : first.Count(x => x.correct && !x.retry), milliseconds = session.activeMilliseconds };
         }
@@ -77,49 +81,114 @@ namespace EnglishDictationTool
         private readonly SessionSummary summary;
         private readonly bool showTime;
         private readonly string precision;
-        public SessionSummaryView(SessionSummary summary, bool showTime, string precision)
+        private readonly GoalProgress goal;
+        private readonly Timer timer;
+        private readonly System.Diagnostics.Stopwatch clock = new System.Diagnostics.Stopwatch();
+        private float reveal = 1f;
+
+        public SessionSummaryView(SessionSummary summary, bool showTime, string precision,
+            GoalProgress goal = null, bool reduceMotion = false)
         {
             this.summary = summary; this.showTime = showTime; this.precision = precision;
-            Dock = DockStyle.Fill; Resize += delegate { Invalidate(); };
+            this.goal = goal;
+            Dock = DockStyle.Fill;
+            Resize += delegate { Invalidate(); };
+            AccessibleName = summary.title + "，" + (goal == null ? "" : goal.Label);
+            if (!reduceMotion && !summary.manualEnd && summary.total > 0)
+            {
+                timer = new Timer { Interval = 32 };
+                timer.Tick += delegate
+                {
+                    reveal = Math.Min(1f, clock.ElapsedMilliseconds / 700f);
+                    if (reveal >= 1) { timer.Stop(); clock.Stop(); }
+                    Invalidate();
+                };
+                VisibleChanged += delegate
+                {
+                    if (!Visible) { timer.Stop(); reveal = 1; clock.Stop(); }
+                };
+                reveal = 0; clock.Restart(); timer.Start();
+            }
         }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && timer != null) timer.Dispose();
+            base.Dispose(disposing);
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            int width = Math.Max(100, ClientSize.Width - 80);
-            using (Font title = new Font("Segoe UI", 30, FontStyle.Bold))
-            using (Font label = new Font("Segoe UI", 13))
-            using (Font value = new Font("Segoe UI", 25, FontStyle.Bold))
+            Graphics g = e.Graphics;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            int w = Math.Min(940, ClientSize.Width - 64);
+            int h = Math.Min(650, ClientSize.Height - 48);
+            if (w < 260 || h < 260) return;
+            int x = (ClientSize.Width - w) / 2, y = (ClientSize.Height - h) / 2;
+            int cx = x + w / 2;
+            float scale = Math.Min(1f, Math.Min(w / 870f, h / 580f));
+            bool achieved = goal != null && goal.Reached;
+            Color accent = achieved ? RewardVisuals.Gold : RewardVisuals.Mint;
+            Color secondary = RewardVisuals.Subtle;
+            int pad = Math.Max(24, w / 14), inner = w - pad * 2;
+            RewardVisuals.Fill(g, new Rectangle(x, y, w, h), 28, Color.FromArgb(245, 19, 25, 32));
+            int cy = y + h * 14 / 100;
+            float radius = 36 * scale;
+            float ease = 1f - (1 - reveal) * (1 - reveal);
+            if (!summary.manualEnd && summary.total > 0)
             {
-                TextFormatFlags flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPadding;
-                int titleHeight = TextRenderer.MeasureText(e.Graphics, summary.title, title, new Size(width, int.MaxValue), flags).Height + 20;
-                int labelHeight = TextRenderer.MeasureText(e.Graphics, "首次作答正确率", label, new Size(width / 3, int.MaxValue), flags).Height + 16;
-                int valueHeight = TextRenderer.MeasureText(e.Graphics, "00:00:00.000", value).Height + 20;
-                int totalHeight = titleHeight + labelHeight * 3 + valueHeight + 70;
-                int top = Math.Max(20, (ClientSize.Height - totalHeight) / 2);
-                TextRenderer.DrawText(e.Graphics, summary.title, title, new Rectangle(40, top, width, titleHeight), Theme.Text, flags);
-                top += titleHeight + 8;
-                TextRenderer.DrawText(e.Graphics, summary.module, label, new Rectangle(40, top, width, labelHeight), Theme.MutedText, flags);
-                top += labelHeight + 30;
-                string accuracyLabel = summary.manualEnd ? "已作答题目正确率" : "首次作答正确率";
-                string[] labels = showTime ? new[] { "单词数", accuracyLabel, "有效用时" } : new[] { "单词数", accuracyLabel };
-                string[] values = { summary.words.ToString(), summary.Accuracy, LearningTimer.Format(summary.milliseconds, precision) };
-                int cell = width / labels.Length;
-                for (int i = 0; i < labels.Length; i++)
+                for (int i = 0; i < 12; i++)
                 {
-                    TextRenderer.DrawText(e.Graphics, labels[i], label, new Rectangle(40 + i * cell, top, cell, labelHeight), Theme.MutedText, flags);
-                    float size = 25;
-                    while (size > 10)
+                    double angle = (i + .5) * Math.PI / 6;
+                    float r = radius * (1.3f + .45f * ease + (i % 2) * .22f);
+                    float dx = (float)Math.Cos(angle), dy = (float)Math.Sin(angle);
+                    using (var pen = new Pen(i % 2 == 0 ? accent : Color.FromArgb(154, 169, 250), 3f))
                     {
-                        using (Font candidate = new Font("Segoe UI", size, FontStyle.Bold))
-                            if (TextRenderer.MeasureText(e.Graphics, values[i], candidate).Width <= cell - 16) break;
-                        size -= 1;
+                        pen.StartCap = pen.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+                        g.DrawLine(pen, cx + r * dx, cy + r * dy,
+                            cx + (r + radius * .15f) * dx, cy + (r + radius * .15f) * dy);
                     }
-                    using (Font fitted = new Font("Segoe UI", size, FontStyle.Bold))
-                        TextRenderer.DrawText(e.Graphics, values[i], fitted, new Rectangle(40 + i * cell, top + labelHeight, cell, valueHeight), Theme.Text, flags);
                 }
-                top += labelHeight + valueHeight + 32;
-                TextRenderer.DrawText(e.Graphics, "Esc  关闭当前学习窗口", label, new Rectangle(40, top, width, labelHeight), Theme.MutedText, flags);
             }
+            RewardVisuals.Check(g, cx, cy, radius * (.85f + .15f * ease), accent);
+            string heading = summary.manualEnd ? summary.title : achieved ? "今天的目标，达成了！"
+                : summary.total > 0 && summary.firstCorrect == summary.total ? "全部一次答对！"
+                : summary.recovered > 0 ? "又攻克了 " + summary.recovered + " 道错题" : summary.title;
+            RewardVisuals.DrawText(g, heading, new Rectangle(x, y + h * 26 / 100, w, h / 10),
+                38 * scale, Theme.Text, true);
+            string detail = summary.module + "    ·    " + summary.total + " 道作答";
+            if (showTime) detail += "    ·    用时 " + LearningTimer.Format(summary.milliseconds, precision);
+            RewardVisuals.DrawText(g, detail, new Rectangle(x, y + h * 36 / 100, w, h * 6 / 100),
+                18 * scale, secondary);
+            int top = y + h * 46 / 100;
+            RewardVisuals.Fill(g, new Rectangle(x + pad, top, inner, h / 5), 18, Color.FromArgb(32, 41, 51));
+            string[] labels = { "本轮词数", summary.manualEnd ? "最终正确率" : "首次正确率", "订正成功", "最高连对" };
+            string[] values = { summary.words.ToString(), summary.total == 0 ? "—" : summary.Accuracy,
+                summary.recovered.ToString(), summary.bestRun.ToString() };
+            for (int i = 0; i < labels.Length; i++)
+            {
+                int left = x + pad + inner * i / labels.Length, width = inner / labels.Length;
+                RewardVisuals.DrawText(g, labels[i], new Rectangle(left, top + h / 40, width, h / 18),
+                    16 * scale, secondary);
+                RewardVisuals.DrawText(g, values[i], new Rectangle(left, top + h / 13, width, h / 11),
+                    30 * scale, i == 1 || i == 3 ? accent : Theme.Text, true);
+            }
+            if (goal != null)
+            {
+                int baseline = y + h * 71 / 100;
+                RewardVisuals.DrawText(g, goal.Label,
+                    new Rectangle(x + pad, baseline, inner * 2 / 3, h / 16), 19 * scale,
+                    accent, true, TextFormatFlags.Left);
+                RewardVisuals.DrawText(g, goal.Streak > 0 ? "连续学习 " + goal.Streak + " 天" : "",
+                    new Rectangle(x + pad + inner / 2, baseline, inner / 2, h / 16),
+                    17 * scale, secondary, false, TextFormatFlags.Right);
+                double fraction = goal.Words / (double)Math.Max(1, goal.Target);
+                RewardVisuals.Track(g, new Rectangle(x + pad, y + h * 80 / 100, inner, 10),
+                    Math.Min(1, fraction) * (.35 + .65 * ease), accent);
+            }
+            RewardVisuals.DrawText(g, "按 Esc 返回主页", new Rectangle(x, y + h * 88 / 100, w, h / 16),
+                16 * scale, secondary);
         }
     }
 }

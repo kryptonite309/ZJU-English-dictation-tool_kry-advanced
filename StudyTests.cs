@@ -360,7 +360,10 @@ namespace EnglishDictationTool
                 && store.Progress(completedSecond).percent == 100, "列表全部答对后进度为百分之百");
             WordEntry dive = loader.LoadWordList("book1", new[] { "unit2" })[1];
             Require(store.IsCorrect(dive, "dive into / in"), "原文严格匹配");
-            Require(!store.IsCorrect(dive, "dive in"), "默认不接受斜线展开");
+            Require(store.IsCorrect(dive, "dive in") && !store.IsCorrect(dive, "in"), "接受完整词组变体");
+            store.Settings.strictPhrases = true;
+            Require(!store.IsCorrect(dive, "dive in"), "严格模式不接受斜线展开");
+            store.Settings.strictPhrases = false;
             store.Settings.fuzzyAnswers = true;
             store.SaveSettings();
             Require(store.IsCorrect(dive, "dive into") && store.IsCorrect(dive, "dive in"),

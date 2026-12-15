@@ -56,7 +56,9 @@ namespace EnglishDictationTool
                         "book,书,Read a [[book]].,n.\r\n", new UTF8Encoding(false));
                     var p = new PronunciationStore(root);
                     p.Settings.enabled = false; p.Save(p.Settings);
-                    if (args.Contains("bench")) Bench();
+                    if (args.Contains("preview")) Preview();
+                    else if (args.Contains("phrases")) PhraseTests.Run(Path.Combine(root, "phrases"));
+                    else if (args.Contains("bench")) Bench();
                     else if (args.Contains("soak")) Soak();
                     else Functional();
                 }
@@ -170,8 +172,122 @@ namespace EnglishDictationTool
                 Memory("after-collection");
             }
         }
+        private static void Goals()
+        {
+            string dir = Path.Combine(root, "goals");
+            Directory.CreateDirectory(Path.Combine(dir,"data/book-test"));
+            File.Copy("data/book-test/u1.csv", Path.Combine(dir,"data/book-test/u1.csv"));
+            var loader = new DataLoader(Path.Combine(dir,"data"));
+            var notebooks = new NotebookStore(dir);
+            var study = new StudyStore(dir,loader,notebooks);
+            var practice = new PracticeStore(dir);
+            var ledger = new LearningLedger(study,practice);
+            var when = DateTime.Today.AddHours(4).AddSeconds(59);
+            study.Settings.dailyWordGoal = 2;
+            Check(!ledger.Snapshot(when).Reached, "no initial goal");
+            var list = study.ExtractNew(new Dictionary<string,int>{{"book-test",2}},when);
+            for (int i=0;i<6;i++) study.AdvancePreview();
+            var first = study.CurrentTask().word;
+            study.Submit(first.english,when);
+            var second = study.CurrentTask().word;
+            var after = when.AddSeconds(1);
+            Check(ledger.Snapshot(when).Words == 1 && ledger.Snapshot(after).Words == 0,
+                "04:01 goal rollover");
+            study.ContinueCrossDay("new",after);
+            study.Submit("miss",after);
+            Check(ledger.Snapshot(after).Words == 0 && ledger.ForDay(after.Date).Practiced("new") == 1,
+                "cross-day submission belongs to actual day, not creation date");
+            study.Submit(second.english,after);
+            Check(ledger.Snapshot(after).Streak == 2 && ledger.Snapshot(after).Words == 1,
+                "correction earns one word and keeps activity streak");
+            var summary = SessionSummary.FromStudy(list);
+            Check(summary.recovered == 1 && summary.bestRun == 1 && summary.firstCorrect == 1, "session correction");
+            var engine = new GameEngine(loader, notebooks);
+            engine.StartGame("book-test", new List<string>{"u1"}, "all", "sequential",
+                false, false, true, new[]{"spelling"}, false, true);
+            practice.Begin(engine);
+            practice.RecordAttempt(second,"word",1,true,after);
+            Check(ledger.Snapshot(after).Words == 1, "duplicate in free practice counts once");
+            practice.RecordAction(engine, notebooks, 5, delegate {
+                engine.CheckAnswer(first.english);
+                practice.RecordAttempt(first,"word",0,true,after);
+            });
+            Check(ledger.Snapshot(after).Reached, "both modes share daily goal");
+            Check(practice.Undo(engine,notebooks,5) != null && !ledger.Snapshot(after).Reached,
+                "undo reverses goal without modifying other history");
+            study.SaveSettings();
+            var restored = new LearningLedger(new StudyStore(dir,loader,notebooks),new PracticeStore(dir));
+            Check(restored.Snapshot(after).Words == 1 && restored.Snapshot(after).Target == 2, "relaunch");
+            Check(restored.Snapshot(after.AddDays(2)).Streak == 0, "activity gap");
+            Check(StudyStore.StudyDay(after.ToUniversalTime()) == after.Date
+                && StudyStore.StudyDay(DateTime.MinValue) == DateTime.MinValue, "UTC and zero sentinel");
+            var serializer = new JavaScriptSerializer();
+            var info = serializer.Deserialize<BackupInfo>(serializer.Serialize(new BackupInfo { createdAt = after }));
+            Check(info.createdAt == after, "backup interval uses the same time base after reload");
+        }
+
+        private static void Capture(Control c, string name)
+        {
+            using (var bitmap = new Bitmap(c.Width,c.Height))
+            {
+                c.DrawToBitmap(bitmap, new Rectangle(0,0,c.Width,c.Height));
+                bitmap.Save(Path.Combine(root, name + ".png"),System.Drawing.Imaging.ImageFormat.Png);
+            }
+        }
+        private static void ShowOffscreen(Form form)
+        {
+            form.StartPosition = FormStartPosition.Manual;
+            form.Location = new Point(-30000,-30000); form.ShowInTaskbar = false;
+            form.Show(); Pump(120);
+        }
+        private static void Preview()
+        {
+            using (var form = new MainForm())
+            {
+                ShowOffscreen(form);
+                var study = Field<StudyStore>(form,"study");
+                var home = Field<HomeDashboardHost>(form,"homeDashboard");
+                study.Settings.dailyWordGoal = 2;
+                form.ClientSize = new Size(1100,720);
+                Pump(220);
+                Console.WriteLine(home.DebugState);
+                home.SaveSnapshot(Path.Combine(root, "home-small.png"));
+                Begin(form,true);
+                Field<Button>(form, "freeStartButton").Visible = false;
+                Field<Button>(form, "freePauseButton").Visible = true;
+                Form freeForm = Field<Form>(form,"freePracticeWindow");
+                ShowOffscreen(freeForm);
+                freeForm.ClientSize = new Size(1300,800);
+                Answer(form,"formulating"); Answer(form,"formulate");
+                Pump(150); Capture(freeForm,"answer");
+                Answer(form,"appl"); Pump(130); Capture(freeForm,"wrong");
+                Call(form, "ContinueFreeFeedback");
+                Answer(form,"apple"); Pump(250); Capture(freeForm,"recovered");
+                Check(Field<GoalProgress>(form,"dashboardGoal").Reached, "corrected two distinct words");
+                Call(form,"UpdateDailyButtons");
+                form.ClientSize = new Size(1460,860);
+                Pump(220); home.SaveSnapshot(Path.Combine(root, "home.png"));
+                form.ClientSize = new Size(1920,1080);
+                Pump(220); home.SaveSnapshot(Path.Combine(root, "home-wide.png"));
+                freeForm.Hide();
+                using (var summary = new SessionSummaryView(
+                    new SessionSummary { title = "本次学习完成", module = "历史列表复习", words = 20,
+                        total = 32, firstCorrect = 28, recovered = 4, bestRun = 13, milliseconds = 359481 },
+                    true, "second", new GoalProgress { Words = 23, Target = 20, Streak = 6 },true))
+                {
+                    using (var shell = new Form { ClientSize = new Size(1100,680) })
+                    {
+                        shell.Controls.Add(summary); ShowOffscreen(shell); Capture(summary, "summary");
+                    }
+                }
+                form.Close();
+            }
+        }
+
         private static void Functional()
         {
+            PhraseTests.Run(Path.Combine(root, "phrases"));
+            Goals();
             Recovery();
             FreePractice();
             UndoLimits();

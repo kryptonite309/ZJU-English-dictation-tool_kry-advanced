@@ -31,6 +31,7 @@ namespace EnglishDictationTool
         public event Action SecondaryRequested;
         public event Action SettingsRequested;
         public event Action HelpPageRequested;
+        public event Action InsightsRequested;
         public event Action GithubRequested;
         public event Action EmailRequested;
         public event Action WheelUsed;
@@ -59,6 +60,10 @@ namespace EnglishDictationTool
             {
                 if (HelpPageRequested != null) HelpPageRequested();
             };
+            dashboard.InsightsRequested += delegate
+            {
+                if (InsightsRequested != null) InsightsRequested();
+            };
             dashboard.GithubRequested += delegate
             {
                 if (GithubRequested != null) GithubRequested();
@@ -71,6 +76,11 @@ namespace EnglishDictationTool
             {
                 if (WheelUsed != null) WheelUsed();
             };
+        }
+
+        public void SetGoal(GoalProgress progress, bool reduceMotion)
+        {
+            dashboard.SetGoal(progress, reduceMotion);
         }
 
         public void SetAppearance(AppearanceStore appearance)
@@ -143,7 +153,6 @@ namespace EnglishDictationTool
         private readonly WpfBrush soft = Freeze(new SolidColorBrush(WpfColor.FromRgb(196, 204, 216)));
         private readonly WpfBrush border = Freeze(new SolidColorBrush(WpfColor.FromArgb(54, 148, 160, 178)));
         private readonly WpfBrush focus = Freeze(new SolidColorBrush(WpfColor.FromArgb(42, 225, 232, 244)));
-        private readonly WpfBrush primary = Freeze(new SolidColorBrush(WpfColor.FromRgb(246, 247, 249)));
         private readonly WpfBrush primaryText = Freeze(new SolidColorBrush(WpfColor.FromRgb(13, 16, 21)));
 
         private AppearanceStore appearance;
@@ -169,7 +178,20 @@ namespace EnglishDictationTool
         private bool primaryEnabled = true;
         private string secondaryLabel = "结束列表";
         private bool secondaryVisible;
-        private WpfRect helpHit, settingsHit, githubHit, emailHit;
+        private WpfRect helpHit, settingsHit, githubHit, emailHit, insightsHit;
+        private GoalProgress goal = new GoalProgress { Target = 20 };
+        private bool reduceMotion;
+        private readonly WpfBrush mint = Freeze(new SolidColorBrush(WpfColor.FromRgb(111, 231, 188)));
+        private readonly WpfBrush gold = Freeze(new SolidColorBrush(WpfColor.FromRgb(255, 208, 119)));
+        private readonly WpfBrush quiet = Freeze(new SolidColorBrush(WpfColor.FromRgb(164, 180, 195)));
+
+        public void SetGoal(GoalProgress progress, bool reduced)
+        {
+            if (progress != null) goal = progress;
+            reduceMotion = reduced;
+            if (reduced) { motionTimer.Stop(); wheelOffset = 0; motionClock.Reset(); }
+            InvalidateVisual();
+        }
         private WpfRect primaryHit, secondaryHit;
         private readonly WpfRect[] modeHits = new WpfRect[4];
         private WpfRect guideWheelHit;
@@ -182,6 +204,7 @@ namespace EnglishDictationTool
         public event Action SecondaryRequested;
         public event Action SettingsRequested;
         public event Action HelpRequested;
+        public event Action InsightsRequested;
         public event Action GithubRequested;
         public event Action EmailRequested;
         public event Action WheelUsed;
@@ -473,95 +496,119 @@ namespace EnglishDictationTool
                     new WpfPoint(bounds.Right - sheenInset, bounds.Y + 1d));
         }
 
+        private void Caption(DrawingContext dc, string text, WpfRect bounds, double sizePx,
+            Typeface face, WpfBrush brush, double dpi, bool centered = false)
+        {
+            var line = new FormattedText(text ?? "", CultureInfo.CurrentUICulture,
+                FlowDirection.LeftToRight, face, PixelY(sizePx, dpi), brush, dpi);
+            line.MaxTextWidth = Math.Max(1, bounds.Width);
+            line.MaxLineCount = 1;
+            line.Trimming = TextTrimming.CharacterEllipsis;
+            double x = centered ? bounds.X + Math.Max(0, (bounds.Width - line.Width) / 2) : bounds.X;
+            dc.DrawText(line, new WpfPoint(x, bounds.Y + (bounds.Height - line.Height) / 2));
+        }
+
         private void DrawHeader(DrawingContext dc, double xPx, double yPx,
             double widthPx, double heightPx, double clientWidthPx,
             int layoutClass, double dpiX, double dpiY)
         {
-            double headerScale = Math.Max(1d, Math.Min(1.32d,
-                Math.Min(widthPx / 1540d, heightPx / 150d)));
-            double textWidthPx = Math.Max(100d, widthPx - 340d);
-            double textTopPx = Math.Round(12d * headerScale);
-            double eyebrowPoints = 8.5d * headerScale;
-            double eyebrowHeightPx = Math.Ceiling(PointSize(eyebrowPoints) * dpiY * 1.15d) + 4d;
-            DrawText(dc, "KRY ADVANCED   FOCUS ON YOUR WORDS",
-                PixelX(xPx + 27d, dpiX), PixelY(yPx + textTopPx, dpiY),
-                PointSize(eyebrowPoints), semibold, muted, false,
-                PixelX(textWidthPx, dpiX));
-            textTopPx += eyebrowHeightPx + Math.Round(8d * headerScale);
-            double titlePoints = (textWidthPx < 820d ? 27d : 32d) * headerScale;
-            double titleHeightPx = Math.Max(54d,
-                Math.Ceiling(PointSize(titlePoints) * dpiY * 1.15d) + 4d);
-            DrawTextInPixelRect(dc, "今天，从一个单词开始。",
-                xPx + 26d, yPx + textTopPx, textWidthPx, titleHeightPx,
-                titlePoints, bold, white, false, dpiX, dpiY);
+            double scale = Math.Min(1.34, Math.Max(1, widthPx / 1260d));
+            double left = xPx + 12, top = yPx + (heightPx - 106 * scale) / 2 - 4;
+            double right = xPx + widthPx - 6;
+            double bw = 94 * scale, bh = 44 * scale, gap = 10 * scale;
+            double space = widthPx - 3.65 * bw - 60 * scale;
+            var accent = goal.Reached ? gold : mint;
+            // Small open book, drawn in the same pass as the rest of the header.
+            for (int i = 0; i < 2; i++)
+            {
+                WpfRect leaf = PixelRect(left + i * 13 * scale, top + (i == 0 ? 6 : 3) * scale,
+                    10 * scale, 18 * scale, dpiX, dpiY);
+                dc.DrawRoundedRectangle(i == 0 ? accent : white, null, leaf, 1.6, 1.6);
+            }
+            Caption(dc, "KRY   /   大英默写器", PixelRect(left + 35 * scale, top, space - 45,
+                28 * scale, dpiX, dpiY), 16 * scale, semibold, accent, dpiY);
+            string title = goal.Reached ? "今日目标达成，做得好！" : goal.Words == 0
+                ? "今天，从一个单词开始。" : "再答对 " + (goal.Target - goal.Words) + " 个词就达标了。";
+            double headline = Math.Min(44 * scale, space / Math.Max(1, title.Length));
+            Caption(dc, title, PixelRect(left - 2, top + 34 * scale, space,
+                64 * scale, dpiX, dpiY), headline, bold, white, dpiY);
 
-            double buttonWidthPx = layoutClass == 2 ? 132d : layoutClass == 1 ? 118d : 108d;
-            double buttonHeightPx = layoutClass == 2 ? 54d : layoutClass == 1 ? 50d : 46d;
-            double utilityPoints = layoutClass == 2 ? 12d : layoutClass == 1 ? 10.5d : 9.5d;
-            double utilityYPx = Math.Max(18d, (heightPx - buttonHeightPx) / 2d);
-            double settingsXPx = xPx + widthPx - buttonWidthPx - 10d;
-            double helpXPx = settingsXPx - buttonWidthPx - 14d;
-            settingsHit = PixelRect(settingsXPx, yPx + utilityYPx,
-                buttonWidthPx, buttonHeightPx, dpiX, dpiY);
-            helpHit = PixelRect(helpXPx, yPx + utilityYPx,
-                buttonWidthPx, buttonHeightPx, dpiX, dpiY);
-            DrawSubtleButton(dc, helpHit, "帮助", "help", PointSize(utilityPoints),
-                PixelX(14d, dpiX));
-            DrawSubtleButton(dc, settingsHit, "设置", "settings", PointSize(utilityPoints),
-                PixelX(14d, dpiX));
-            double contactWidthPx = layoutClass == 2 ? 320d : layoutClass == 1 ? 300d : 280d;
-            double contactHeightPx = layoutClass == 2 ? 28d : layoutClass == 1 ? 24d : 22d;
-            double contactGapPx = layoutClass == 2 ? 6d : 4d;
-            double contactXPx = settingsXPx + buttonWidthPx - contactWidthPx;
-            double contactYPx = yPx + utilityYPx + buttonHeightPx + contactGapPx;
-            githubHit = PixelRect(contactXPx, contactYPx,
-                contactWidthPx, contactHeightPx, dpiX, dpiY);
-            emailHit = PixelRect(contactXPx,
-                contactYPx + contactHeightPx + contactGapPx,
-                contactWidthPx, contactHeightPx, dpiX, dpiY);
-            double contactPoints = layoutClass == 2 ? 10.5d : layoutClass == 1 ? 9.5d : 8.5d;
-            DrawContactLink(dc, githubHit, "GitHub 项目仓库", "github",
-                PointSize(contactPoints), PixelX(9d, dpiX));
-            DrawContactLink(dc, emailHit, "QQ 邮箱 1242532684@qq.com", "email",
-                PointSize(contactPoints), PixelX(9d, dpiX));
+            double by = top + 9 * scale;
+            settingsHit = PixelRect(right - bw, by, bw, bh, dpiX, dpiY);
+            helpHit = PixelRect(right - 2 * bw - gap, by, bw, bh, dpiX, dpiY);
+            insightsHit = PixelRect(right - 3.42 * bw - 2 * gap, by, bw * 1.42, bh, dpiX, dpiY);
+            DrawSubtleButton(dc, settingsHit, "设置", "settings", PixelY(17 * scale, dpiY), PixelX(13, dpiX));
+            DrawSubtleButton(dc, helpHit, "帮助", "help", PixelY(17 * scale, dpiY), PixelX(13, dpiX));
+            DrawSubtleButton(dc, insightsHit, "学习中心", "insights", PixelY(17 * scale, dpiY), PixelX(13, dpiX));
+            githubHit = PixelRect(right - 3.42 * bw - 2 * gap, by + bh + 9 * scale,
+                bw * 1.42, 30 * scale, dpiX, dpiY);
+            emailHit = PixelRect(right - 2 * bw - gap, by + bh + 9 * scale,
+                2 * bw + gap, 30 * scale, dpiX, dpiY);
+            Caption(dc, "GitHub 项目仓库", githubHit, 14 * scale, regular,
+                hover == "github" ? mint : quiet, dpiY, true);
+            Caption(dc, "QQ 邮箱 1242532684@qq.com", emailHit, 13 * scale, regular,
+                hover == "email" ? mint : quiet, dpiY, true);
         }
 
-        private void DrawMetrics(DrawingContext dc, double cardXPx, double cardYPx,
-            double cardWidthPx, double cardHeightPx, int layoutClass,
-            double dpiX, double dpiY)
+        private void DrawMetrics(DrawingContext dc, double x, double y,
+            double width, double height, int layoutClass, double dx, double dy)
         {
-            string[] captions = { "今日新学", "列表复习", "错题复习", "今日新学列表" };
-            double paddingXPx = layoutClass == 2 ? 18d : 12d;
-            double paddingYPx = layoutClass == 2 ? 12d : 8d;
-            double tableXPx = cardXPx + paddingXPx;
-            double tableYPx = cardYPx + paddingYPx;
-            double tableWidthPx = Math.Max(80d, cardWidthPx - paddingXPx * 2d);
-            double tableHeightPx = Math.Max(24d, cardHeightPx - paddingYPx * 2d);
-            double columnPx = tableWidthPx / 4d;
+            double scale = Math.Max(.96, Math.Min(1.34, width / 1200));
+            double left = x + 26 * scale;
+            double radius = 40 * scale;
+            double mid = y + height / 2;
+            double gx = left + radius + 4;
+            WpfPoint center = new WpfPoint(PixelX(gx, dx), PixelY(mid, dy));
+            var accent = goal.Reached ? gold : mint;
+            var rail = new Pen(new SolidColorBrush(WpfColor.FromArgb(55, 132, 155, 162)), PixelX(8 * scale, dx));
+            var pen = new Pen(accent, rail.Thickness) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+            double fraction = Math.Min(1, goal.Words / (double)Math.Max(1, goal.Target));
+            dc.DrawEllipse(null, goal.Reached ? pen : rail, center, PixelX(radius, dx), PixelY(radius, dy));
+            if (fraction > 0 && fraction < 1)
+            {
+                double angle = 2 * Math.PI * fraction;
+                var arc = new StreamGeometry();
+                using (StreamGeometryContext path = arc.Open())
+                {
+                    path.BeginFigure(new WpfPoint(center.X, PixelY(mid - radius, dy)), false, false);
+                    path.ArcTo(new WpfPoint(PixelX(gx + radius * Math.Sin(angle), dx),
+                        PixelY(mid - radius * Math.Cos(angle), dy)),
+                        new Size(PixelX(radius, dx), PixelY(radius, dy)), 0, fraction > .5,
+                        SweepDirection.Clockwise, true, false);
+                }
+                dc.DrawGeometry(null, pen, arc);
+            }
+            if (goal.Reached)
+            {
+                Pen tick = new Pen(accent, PixelX(5 * scale, dx))
+                    { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+                WpfPoint elbow = new WpfPoint(center.X - PixelX(4 * scale, dx), center.Y + PixelY(10 * scale, dy));
+                dc.DrawLine(tick, new WpfPoint(center.X - PixelX(15 * scale, dx), center.Y), elbow);
+                dc.DrawLine(tick, elbow, new WpfPoint(center.X + PixelX(16 * scale, dx), center.Y - PixelY(10 * scale, dy)));
+            }
+            else Caption(dc, Math.Floor(fraction * 100).ToString("0") + "%",
+                PixelRect(gx-radius,mid-radius,radius*2,radius*2,dx,dy), 19 * scale, semibold, white, dy,true);
+
+            double start = gx + radius + 26 * scale;
+            double end = x + Math.Max(344 * scale, width * .32);
+            double span = end - start - 8;
+            Caption(dc, goal.Reached ? "今日目标达成" : "今日答对", PixelRect(start, mid-47*scale, span, 24*scale, dx,dy),
+                16 * scale, semibold, accent, dy);
+            Caption(dc, goal.Words + " / " + goal.Target + " 词",
+                PixelRect(start,mid-22*scale,span,44*scale,dx,dy), Math.Min(27 * scale, span / 9), bold, white, dy);
+            string streak = goal.Streak == 0 ? "每天 04:01 更新" : "连续学习 " + goal.Streak + " 天";
+            Caption(dc, streak, PixelRect(start, mid+21*scale,span,25*scale,dx,dy), 15*scale, regular, quiet, dy);
+            dc.DrawLine(new Pen(border, 1), new WpfPoint(PixelX(end,dx),PixelY(y+24,dy)),
+                new WpfPoint(PixelX(end,dx), PixelY(y+height-24,dy)));
+            string[] captions = { "今日新学", "列表复习", "错题复习", "自由练习" };
+            double column = (x + width - end - 8) / 4;
             for (int index = 0; index < 4; index++)
             {
-                double xPx = tableXPx + columnPx * index;
-                double metricScale = Math.Max(.92d, Math.Min(1.36d,
-                    Math.Min(columnPx / 360d, tableHeightPx / 112d)));
-                if (index < 3)
-                    dc.DrawLine(new Pen(border, 1d),
-                        new WpfPoint(PixelX(xPx + columnPx - 1d, dpiX),
-                            PixelY(tableYPx + 18d * metricScale, dpiY)),
-                        new WpfPoint(PixelX(xPx + columnPx - 1d, dpiX),
-                            PixelY(tableYPx + tableHeightPx - 18d * metricScale, dpiY)));
-                double insetPx = Math.Max(14d, Math.Round(18d * metricScale));
-                double contentXPx = xPx + insetPx;
-                double contentYPx = tableYPx + 4d;
-                double contentWidthPx = Math.Max(20d, columnPx - insetPx * 2d);
-                double contentHeightPx = Math.Max(20d, tableHeightPx - 8d);
-                double captionHeightPx = Math.Max(24d, Math.Round(contentHeightPx * .38d));
-                double valueHeightPx = Math.Max(42d, contentHeightPx - captionHeightPx);
-                DrawTextInPixelRect(dc, captions[index], contentXPx, contentYPx,
-                    contentWidthPx, captionHeightPx, 9.5d * metricScale,
-                    regular, muted, false, dpiX, dpiY);
-                DrawTextInPixelRect(dc, metrics[index] ?? "0", contentXPx,
-                    contentYPx + captionHeightPx, contentWidthPx, valueHeightPx,
-                    24d * metricScale, regular, white, false, dpiX, dpiY);
+                double cell = end + index * column;
+                Caption(dc, captions[index], PixelRect(cell,mid-36*scale,column,27*scale,dx,dy),
+                    17*scale, regular, quiet,dy,true);
+                Caption(dc, metrics[index] ?? "0", PixelRect(cell,mid-8*scale,column,50*scale,dx,dy),
+                    34*scale, semibold, white,dy,true);
             }
         }
 
@@ -616,13 +663,14 @@ namespace EnglishDictationTool
                 modeHits[index] = row;
                 if (focusAmount > .25d)
                     dc.DrawRoundedRectangle(new SolidColorBrush(WpfColor.FromArgb(
-                        (byte)(36d + focusAmount * 22d), 37, 42, 50)), null, row,
+                        (byte)(12d + focusAmount * 22d), 95, 228, 177)), null, row,
                         PixelX(16d, dpiX), PixelY(16d, dpiY));
                 double visibility = Math.Min(1d, (1.6d - Math.Abs(distance)) / .6d);
-                byte alpha = (byte)(62d * visibility + 193d * focusAmount);
+                byte alpha = (byte)(116d * visibility + 139d * focusAmount);
                 WpfBrush ink = new SolidColorBrush(WpfColor.FromArgb(alpha, 244, 244, 245));
                 DrawVisuallyCenteredWheelText(dc, names[index], row,
-                    PointSize((14.2d + focusAmount * 15.3d) * scale),
+                    Math.Min(PixelX((widthPx - 55d * scale) / names[index].Length, dpiX),
+                        PixelY((23d + focusAmount * 20d) * scale, dpiY)),
                     regular, ink);
             }
             Pen arrow = new Pen(soft, PixelX(1.6d, dpiX));
@@ -728,25 +776,11 @@ namespace EnglishDictationTool
             DrawCenteredText(dc, label, bounds, fontSize, semibold, white);
         }
 
-        private void DrawContactLink(DrawingContext dc, WpfRect bounds,
-            string label, string id, double fontSize, double radius)
-        {
-            bool over = hover == id;
-            WpfBrush fill = new SolidColorBrush(WpfColor.FromArgb(
-                over ? (byte)92 : (byte)54, 245, 247, 250));
-            WpfBrush outline = new SolidColorBrush(WpfColor.FromArgb(
-                over ? (byte)120 : (byte)66, 225, 232, 244));
-            dc.DrawRoundedRectangle(fill, new Pen(outline, 1d), bounds,
-                radius, radius);
-            DrawCenteredText(dc, label, bounds, fontSize, semibold,
-                over ? WpfBrushes.White : white);
-        }
-
         private void DrawPrimaryButton(DrawingContext dc, WpfRect bounds,
             string label, bool enabled, bool over, double fontSize, double radius)
         {
             WpfBrush fill = enabled
-                ? (over ? WpfBrushes.White : primary)
+                ? (over ? WpfBrushes.White : mint)
                 : new SolidColorBrush(WpfColor.FromRgb(121, 125, 132));
             dc.DrawRoundedRectangle(fill, null, bounds, radius, radius);
             DrawCenteredText(dc, label, bounds, fontSize, semibold,
@@ -884,6 +918,11 @@ namespace EnglishDictationTool
 
         private void OnKeyPressed(object sender, KeyEventArgs e)
         {
+            if (e.Key == Key.J && Keyboard.Modifiers == ModifierKeys.Control)
+            {
+                if (InsightsRequested != null) InsightsRequested();
+                e.Handled = true; return;
+            }
             if (e.Key == Key.Up || e.Key == Key.Down) wheelRemainder = 0;
             if (e.Key == Key.Up) { Step(-1); e.Handled = true; }
             else if (e.Key == Key.Down) { Step(1); e.Handled = true; }
@@ -899,12 +938,15 @@ namespace EnglishDictationTool
             int next = (selectedIndex + direction % keys.Length + keys.Length) % keys.Length;
             selectedIndex = next;
             // Preserve every row's current position, including during a reversal.
-            wheelOffset += direction;
+            wheelOffset = reduceMotion ? 0 : wheelOffset + direction;
             // Discard only complete turns when input outruns rendering.
             if (Math.Abs(wheelOffset) >= keys.Length + 1)
                 wheelOffset %= keys.Length;
-            if (!motionTimer.IsEnabled) motionClock.Restart();
-            motionTimer.Start();
+            if (!reduceMotion)
+            {
+                if (!motionTimer.IsEnabled) motionClock.Restart();
+                motionTimer.Start();
+            }
             InvalidateVisual();
             if (ModeRequested != null) ModeRequested(keys[next]);
         }
@@ -921,6 +963,7 @@ namespace EnglishDictationTool
 
         private string Hit(WpfPoint point)
         {
+            if (insightsHit.Contains(point)) return "insights";
             if (helpHit.Contains(point)) return "help";
             if (settingsHit.Contains(point)) return "settings";
             if (githubHit.Contains(point)) return "github";
@@ -961,6 +1004,7 @@ namespace EnglishDictationTool
                 wheelRemainder = 0;
                 Step(hit == "wheel-up" ? -1 : 1);
             }
+            else if (hit == "insights" && InsightsRequested != null) InsightsRequested();
             else if (hit == "help" && HelpRequested != null) HelpRequested();
             else if (hit == "settings" && SettingsRequested != null) SettingsRequested();
             else if (hit == "github" && GithubRequested != null) GithubRequested();

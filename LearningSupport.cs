@@ -23,7 +23,8 @@ namespace EnglishDictationTool
                 .Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
             if (values.Count == 0) return string.Empty;
-            return values.OrderBy(x => Distance(actual, StudyStore.NormalizeAnswer(x)))
+            if (actual.Length > 512 || values.Any(x => x.Length > 512)) return values[0];
+            return values.Take(96).OrderBy(x => Distance(actual, StudyStore.NormalizeAnswer(x)))
                 .ThenBy(x => x.Length).First();
         }
 
@@ -33,6 +34,8 @@ namespace EnglishDictationTool
             if (expectedDisplay.Length == 0) return string.Empty;
             string actual = StudyStore.NormalizeAnswer(input);
             string expected = StudyStore.NormalizeAnswer(expectedDisplay);
+            if (actual.Length > 512 || expected.Length > 512)
+                return "答案较长，已省略逐字符比较。";
             List<Step> steps = Align(actual, expected);
             List<string> changes = new List<string>();
             int position = 0;

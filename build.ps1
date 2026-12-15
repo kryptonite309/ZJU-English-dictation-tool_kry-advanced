@@ -45,7 +45,8 @@ $target = @("/target:winexe")
 if ($StabilityTests) {
     $outputFile = Join-Path $outputDirectoryPath "StabilityTests.exe"
     $target = @("/target:exe", "/main:EnglishDictationTool.StabilityTests",
-        "$sourceDirectory\tests\StabilityTests.cs")
+        "$sourceDirectory\tests\StabilityTests.cs",
+        "$sourceDirectory\tests\PhraseTests.cs")
 }
 
 & $compiler `
@@ -69,6 +70,9 @@ if ($StabilityTests) {
     /reference:"$windowsFormsIntegration" `
     /reference:"$systemXaml" `
     @target `
+    "$sourceDirectory\LearningGoals.cs" `
+    "$sourceDirectory\RewardVisuals.cs" `
+    "$sourceDirectory\PhraseAnswers.cs" `
     "$sourceDirectory\ProgressFiles.cs" `
     "$sourceDirectory\Main.cs" `
     "$sourceDirectory\ModernUI.cs" `

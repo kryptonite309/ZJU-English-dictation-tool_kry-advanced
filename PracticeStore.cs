@@ -13,7 +13,8 @@ namespace EnglishDictationTool
         public string word { get; set; }
         public string mode { get; set; }
         public int taskIndex { get; set; }
-        public DateTime answeredAt { get; set; }
+        private DateTime _answeredAt;
+        public DateTime answeredAt { get { return _answeredAt; } set { _answeredAt = LocalClock.At(value); } }
         public bool correct { get; set; }
         public bool retry { get; set; }
         public AnswerFeedback feedback { get; set; }
@@ -22,7 +23,8 @@ namespace EnglishDictationTool
     internal sealed class PracticeSessionState
     {
         public string id { get; set; }
-        public DateTime createdAt { get; set; }
+        private DateTime _createdAt;
+        public DateTime createdAt { get { return _createdAt; } set { _createdAt = LocalClock.At(value); } }
         public string kind { get; set; }
         public string studyDate { get; set; }
         public bool active { get; set; }

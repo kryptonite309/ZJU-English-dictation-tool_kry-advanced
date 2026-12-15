@@ -294,6 +294,7 @@ namespace EnglishDictationTool
         private readonly ToolTip favoriteTip = new ToolTip();
         private readonly FavoriteShortcutFilter favoriteShortcuts;
         private readonly ModernProgressBar progress;
+        private readonly LearningLedger ledger;
         private readonly Label timerLabel;
         private readonly PauseOverlay pauseOverlay;
         private readonly LearningTimer learningTimer;
@@ -325,8 +326,13 @@ namespace EnglishDictationTool
 
         public StudySessionForm(StudyStore study, NotebookStore notebookStore,
             Func<bool> backupAction, AppearanceStore appearanceStore)
+            : this(study, notebookStore, backupAction, appearanceStore, new LearningLedger(study, null)) { }
+
+        public StudySessionForm(StudyStore study, NotebookStore notebookStore,
+            Func<bool> backupAction, AppearanceStore appearanceStore, LearningLedger goals)
         {
             ModernUI.ApplyAppIcon(this);
+            ledger = goals;
             store = study;
             notebooks = notebookStore;
             manualBackup = backupAction;
@@ -367,7 +373,7 @@ namespace EnglishDictationTool
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 64));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 64));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 62));
             Controls.Add(layout);
             ModernCard headingCard = new ModernCard { Dock = DockStyle.Fill,
                 Margin = new Padding(0, 0, 0, 12), Padding = new Padding(22, 8, 20, 8) };
@@ -442,6 +448,7 @@ namespace EnglishDictationTool
             layout.Controls.Add(actions, 0, 3);
             progress = new ModernProgressBar { Dock = DockStyle.Fill,
                 Margin = new Padding(0, 6, 0, 0) };
+            progress.ResetFeedback(ledger.Snapshot(DateTime.Now));
             layout.Controls.Add(progress, 0, 4);
             Theme.Apply(this);
             timerLabel.Font = new Font("Segoe UI", 14, FontStyle.Bold);
@@ -1048,12 +1055,14 @@ namespace EnglishDictationTool
             WordEntry answeredWord = shown;
             StudyTask answeredTask = store.CurrentTask();
             List<string> accepted = store.AcceptedAnswersForTask(answeredTask);
+            DateTime answeredAt = DateTime.Now;
+            GoalProgress prior = ledger.Snapshot(answeredAt);
             try
             {
                 AnswerOutcome result = null;
                 store.SaveTogether(delegate
                 {
-                    result = store.Submit(entered, DateTime.Now);
+                    result = store.Submit(entered, answeredAt);
                     feedback = result.Correct ? null : new AnswerFeedback { word = answeredWord,
                         input = entered, answer = result.CorrectAnswer, mode = answeredTask.mode,
                         correct = false, difference = SpellingDifference.Report(entered, accepted) };
@@ -1063,9 +1072,14 @@ namespace EnglishDictationTool
                 if (result.Correct)
                 {
                     pronouncer.Stop();
+                    int streak = LearningLedger.TrailingRun(OpenedList.history.Where(t => t != null
+                        && !t.skipped && !t.mastered).Select(t => t.correct));
+                    progress.ShowResult(prior, ledger.Snapshot(answeredAt), streak,
+                        answeredTask.replay, store.Settings.reduceMotion);
                     ShowStep();
                     return;
                 }
+                progress.ResetFeedback(ledger.Snapshot(answeredAt));
                 ShowFeedback();
                 if (!result.Correct) SpeakShownWord();
                 if (result.MovedToErrorProne) Append("已达到门槛，移入易错本。", Theme.Text);
@@ -1095,6 +1109,7 @@ namespace EnglishDictationTool
             StudyTask live = feedback == null ? stagedTask : null;
             WordEntry word = store.Undo();
             if (word == null) return;
+            progress.ResetFeedback(ledger.Snapshot(DateTime.Now));
             if (live != null && StudyStore.SamePendingTask(live, store.CurrentTask()))
                 stagedTask = store.CurrentTask();
             feedback = null;
@@ -1131,7 +1146,8 @@ namespace EnglishDictationTool
             if (OpenedList == null || store.Active != null || summaryView != null) return;
             learningTimer.StopAndCommit(); pronouncer.Stop();
             summaryView = new SessionSummaryView(SessionSummary.FromStudy(OpenedList),
-                store.Settings.timerEnabled, store.Settings.timerPrecision);
+                store.Settings.timerEnabled, store.Settings.timerPrecision,
+                ledger.Snapshot(DateTime.Now), store.Settings.reduceMotion);
             summaryView.SetAppearance(appearance, OpenedList.kind);
             foreach (Control control in Controls) control.Visible = false;
             Controls.Add(summaryView); summaryView.BringToFront(); summaryView.Focus();

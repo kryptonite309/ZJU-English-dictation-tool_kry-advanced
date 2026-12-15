@@ -8,6 +8,18 @@ using System.Web.Script.Serialization;
 
 namespace EnglishDictationTool
 {
+    // JavaScriptSerializer reads /Date(...)/ as UTC. User-facing dates and the
+    // 04:01 boundary use local time, including after relaunch and undo. A zero
+    // timestamp is an existing sentinel, not an event at local midnight.
+    internal static class LocalClock
+    {
+        public static DateTime At(DateTime value)
+        {
+            if (value == DateTime.MinValue || value == DateTime.MaxValue) return value;
+            return value.Kind == DateTimeKind.Utc ? value.ToLocalTime() : value;
+        }
+    }
+
     // Learning data stays readable by older builds. Each action publishes the complete
     // JSON files together, with a durable redo record for interrupted multi-file saves.
     internal static class ProgressFiles

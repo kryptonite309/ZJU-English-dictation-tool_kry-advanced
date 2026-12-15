@@ -14,7 +14,8 @@ namespace EnglishDictationTool
     {
         public string path { get; set; }
         public string kind { get; set; }
-        public DateTime createdAt { get; set; }
+        private DateTime _createdAt;
+        public DateTime createdAt { get { return _createdAt; } set { _createdAt = LocalClock.At(value); } }
         public int fileCount { get; set; }
         public Dictionary<string, string> sha256 { get; set; }
     }

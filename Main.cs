@@ -1480,6 +1480,8 @@ namespace EnglishDictationTool
         private readonly BackupService backups;
         private readonly AppearanceStore appearance;
         private readonly PracticeStore practice;
+        private readonly LearningLedger ledger;
+        private GoalProgress dashboardGoal;
         private readonly UpdateService updater;
         private readonly Timer backupTimer;
         private DateTime nextAutoBackup;
@@ -1572,6 +1574,7 @@ namespace EnglishDictationTool
             backups = new BackupService(projectRoot);
             appearance = new AppearanceStore(projectRoot);
             practice = new PracticeStore(projectRoot);
+            ledger = new LearningLedger(study, practice);
             updater = new UpdateService(projectRoot, backups);
             freePronunciationSettings = new PronunciationStore(projectRoot).Settings;
             freePronouncer = new WordPronouncer(freePronunciationSettings);
@@ -1624,6 +1627,7 @@ namespace EnglishDictationTool
             backupTimer.Tick += delegate
             {
                 study.SettleCrossDay(DateTime.Now);
+                if (dashboardGoal == null || dashboardGoal.Day != StudyStore.StudyDay(DateTime.Now)) UpdateDailyButtons();
                 if (DateTime.Now < nextAutoBackup) return;
                 nextAutoBackup = DateTime.Now.AddMinutes(study.Settings.autoBackupMinutes);
                 try
@@ -2081,6 +2085,10 @@ namespace EnglishDictationTool
                 OpenStudySettings();
             };
             homeDashboard.HelpPageRequested += delegate { ShowHelp(); };
+            homeDashboard.InsightsRequested += delegate
+            {
+                using (var stats = new StatisticsForm(study, practice, appearance)) stats.ShowDialog(this);
+            };
             homeDashboard.GithubRequested += delegate
             {
                 OpenContact("https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced");
@@ -2204,7 +2212,7 @@ namespace EnglishDictationTool
             center.BackColor = ModernUI.Card;
             center.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
             center.RowStyles.Add(new RowStyle(SizeType.Absolute, 57f));
-            center.RowStyles.Add(new RowStyle(SizeType.Absolute, 42f));
+            center.RowStyles.Add(new RowStyle(SizeType.Absolute, 62f));
             mainCenter = center;
 
             logArea = new StyledCanvas();
@@ -2224,6 +2232,7 @@ namespace EnglishDictationTool
             center.Controls.Add(inputLine, 0, 1);
             freeProgress = new ModernProgressBar { Dock = DockStyle.Fill,
                 Margin = new Padding(0, 6, 0, 0), Visible = false };
+            freeProgress.ResetFeedback(ledger.Snapshot(DateTime.Now));
             center.Controls.Add(freeProgress, 0, 2);
 
             freePracticeWindow = new FreePracticeForm();
@@ -2231,40 +2240,44 @@ namespace EnglishDictationTool
             freePracticeWindow.HiddenRequested = SaveFreePracticeWindowState;
             freePracticeWindow.ContentHost.Controls.Add(center);
 
-            FlowLayoutPanel freeToolbar = new FlowLayoutPanel { Dock = DockStyle.Fill,
-                FlowDirection = FlowDirection.LeftToRight, WrapContents = true,
-                AutoScroll = true, BackColor = Theme.Background, Padding = Padding.Empty };
-            freeStartButton.Width = 190;
-            freePauseButton.Width = 190;
-            masterButton.Width = 150;
-            ModernButton freeSettings = new ModernButton { Text = "练习设置", Width = 150,
-                Height = 46, Subtle = true, Margin = new Padding(8, 0, 0, 0) };
+            // Two fixed rows keep every action reachable even at 150% scale. The start
+            // and pause buttons share a slot because only one is visible at a time.
+            var freeToolbar = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5,
+                RowCount = 2, Margin = Padding.Empty, BackColor = Theme.Background };
+            foreach (float width in new[] { 22f, 18f, 18f, 18f, 24f })
+                freeToolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, width));
+            freeToolbar.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+            freeToolbar.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+            var startSlot = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 6, 2) };
+            freeStartButton.Dock = freePauseButton.Dock = DockStyle.Fill;
+            startSlot.Controls.Add(freeStartButton);
+            startSlot.Controls.Add(freePauseButton);
+            var freeSettings = new ModernButton { Text = "练习设置", Subtle = true };
             freeSettings.Click += delegate { OpenStudySettings(); };
-            foreach (Control action in new Control[] { freeStartButton, freePauseButton,
-                masterButton, freeSettings, freeTimerLabel })
-            {
-                action.Height = action == freeTimerLabel ? Math.Max(58,
-                    TextRenderer.MeasureText("本模块用时\r\n00:00:00.000", freeTimerLabel.Font).Height + 8) : 46;
-                action.Margin = new Padding(action == freeStartButton || action == freePauseButton ? 0 : 8, 0, 0, 0);
-                freeToolbar.Controls.Add(action);
-            }
-            freePracticeWindow.ToolbarHost.Controls.Add(freeToolbar);
-            freeReplayButton = MakeButton("重听单词"); freeReplayButton.Width = 112;
+            freeReplayButton = MakeButton("重听单词");
             freeReplayButton.Click += delegate { ReplayFreeWord(); };
-            freeNextButton = MakeButton("下一题"); freeNextButton.Width = 112;
+            freeNextButton = MakeButton("下一题");
             freeNextButton.Click += delegate { ContinueFreeFeedback(); };
-            freeEndButton = MakeButton("结束列表"); freeEndButton.Width = 112;
+            freeEndButton = MakeButton("结束列表");
             freeEndButton.Click += delegate { EndFreeList(); };
-            foreach (Button extra in new[] { freeReplayButton, freeNextButton, freeEndButton })
-            { extra.Width = 150; extra.Enabled = false; freeToolbar.Controls.Add(extra); }
-            freePreviousButton = MakeButton("上一页"); freePreviousButton.Width = 140;
-            freePreviousButton.Enabled = false;
+            freePreviousButton = MakeButton("上一页");
             freePreviousButton.Click += delegate { PreviousFreePage(); };
-            freeToolbar.Controls.Add(freePreviousButton);
-            freeFavoriteButton = MakeButton("收藏单词"); freeFavoriteButton.Width = 150;
-            freeFavoriteButton.Enabled = false;
+            freeFavoriteButton = MakeButton("收藏单词");
             freeFavoriteButton.Click += delegate { EditFreeFavoriteFolders(); };
-            freeToolbar.Controls.Add(freeFavoriteButton);
+            foreach (Button extra in new[] { freeReplayButton, freeNextButton, freeEndButton,
+                freePreviousButton, freeFavoriteButton }) extra.Enabled = false;
+            Control[] toolbarItems = { startSlot, masterButton, freeFavoriteButton, freeSettings,
+                freePreviousButton, freeNextButton, freeReplayButton, freeEndButton };
+            for (int i = 0; i < toolbarItems.Length; i++)
+            {
+                toolbarItems[i].Dock = DockStyle.Fill;
+                toolbarItems[i].Margin = new Padding(0, 2, 6, 2);
+                freeToolbar.Controls.Add(toolbarItems[i], i % 4, i / 4);
+            }
+            freeTimerLabel.Dock = DockStyle.Fill;
+            freeToolbar.Controls.Add(freeTimerLabel, 4, 0);
+            freeToolbar.SetRowSpan(freeTimerLabel, 2);
+            freePracticeWindow.ToolbarHost.Controls.Add(freeToolbar);
             freeFavoriteShortcuts = new FavoriteShortcutFilter(freePracticeWindow,
                 delegate { return (Keys)study.Settings.favoriteKey; }, ToggleFreeFavorite);
             freePauseOverlay = new PauseOverlay { Visible = false };
@@ -2422,16 +2435,12 @@ namespace EnglishDictationTool
             dailyProblemEndButton.Visible = problemActive != null;
             dailyListButton.Enabled = true;
             dailyProblemButton.Enabled = true;
-            string today = StudyStore.StudyDayKey(DateTime.Now);
-            List<StudyList> todayLists = study.Lists.Where(x => x.studyDate == today).ToList();
-            Func<string, int> answered = kind => todayLists.Where(x => x.kind == kind)
-                .Sum(x => x.items.Count(y => y.firstAnsweredAt != DateTime.MinValue
-                    && StudyStore.StudyDayKey(y.firstAnsweredAt) == today));
-            if (dailyNewMetric != null) dailyNewMetric.Value = answered("new").ToString();
-            if (dailyListMetric != null) dailyListMetric.Value = answered("list_review").ToString();
-            if (dailyProblemMetric != null) dailyProblemMetric.Value = answered("problem_review").ToString();
-            if (dailyListsMetric != null)
-                dailyListsMetric.Value = todayLists.Count(x => x.kind == "new").ToString();
+            dashboardGoal = ledger.Snapshot(DateTime.Now);
+            LearningDay day = ledger.ForDay(dashboardGoal.Day);
+            if (dailyNewMetric != null) dailyNewMetric.Value = day.Practiced("new").ToString();
+            if (dailyListMetric != null) dailyListMetric.Value = day.Practiced("list_review").ToString();
+            if (dailyProblemMetric != null) dailyProblemMetric.Value = day.Practiced("problem_review").ToString();
+            if (dailyListsMetric != null) dailyListsMetric.Value = day.Practiced("free").ToString();
             RefreshModeSelection();
         }
 
@@ -2462,7 +2471,7 @@ namespace EnglishDictationTool
         {
             if (!EnsureDictationAvailable(kind, false)) return;
             if (study.Resume(kind) == null) { UpdateDailyButtons(); return; }
-            using (StudySessionForm form = new StudySessionForm(study, notebooks, ManualBackup, appearance))
+            using (StudySessionForm form = new StudySessionForm(study, notebooks, ManualBackup, appearance, ledger))
                 form.ShowDialog(this);
             UpdateDailyButtons();
             UpdateReviewButtonCount();
@@ -2697,6 +2706,8 @@ namespace EnglishDictationTool
             if (word != null)
             {
                 freeProgress.Completed = engine.CurrentIndex;
+                freeProgress.ResetFeedback(ledger.Snapshot(DateTime.Now));
+                UpdateDailyButtons();
                 UpdateFreeHistoryButtons();
             }
             AppendToLog(word == null ? "当前练习没有可安全撤销的操作。" :
@@ -2998,6 +3009,7 @@ namespace EnglishDictationTool
             if (homeDashboard == null || studyModeWheel == null || modeEyebrow == null) return;
             Button primary = CurrentHomeAction(false);
             Button secondary = CurrentHomeAction(true);
+            homeDashboard.SetGoal(dashboardGoal, study.Settings.reduceMotion);
             homeDashboard.UpdateState(new[]
             {
                 dailyNewMetric == null ? "0" : dailyNewMetric.Value,
@@ -3284,6 +3296,7 @@ namespace EnglishDictationTool
             freeStartButton.Visible = false;
             studyModeWheel.SelectMode("free");
             RefreshModeSelection();
+            freeProgress.ResetFeedback(ledger.Snapshot(DateTime.Now));
             StartFreeTimer(0);
 
             logArea.ClearContent();
@@ -3325,6 +3338,7 @@ namespace EnglishDictationTool
             freeStartButton.Visible = false;
             studyModeWheel.SelectMode("free");
             RefreshModeSelection();
+            freeProgress.ResetFeedback(ledger.Snapshot(DateTime.Now));
             StartFreeTimer(0);
 
             logArea.ClearContent();
@@ -3552,6 +3566,7 @@ namespace EnglishDictationTool
             bool firstAttempt = practice.Current == null || !practice.Attempts.Any(x =>
                 x.sessionId == practice.Current.id && x.taskIndex == answeredIndex);
             DateTime answeredAt = DateTime.Now;
+            GoalProgress before = ledger.Snapshot(answeredAt);
             AnswerOutcome outcome = problemFree
                 ? engine.CheckAnswer(userInput, delegate(WordEntry word, bool correct,
                     string mode, bool first)
@@ -3584,12 +3599,16 @@ namespace EnglishDictationTool
                 practice.FinishCurrent();
             }
             UpdateReviewButtonCount();
+            UpdateDailyButtons();
             if (outcome.Correct)
             {
+                int streak = LearningLedger.TrailingRun(FreeHistory().Select(a => a.correct));
+                freeProgress.ShowResult(before, dashboardGoal, streak, !firstAttempt, study.Settings.reduceMotion);
                 freePronouncer.Stop(); freeFeedback = null; practice.SaveFeedback(null);
                 AskNextQuestion();
                 return;
             }
+            freeProgress.ResetFeedback(dashboardGoal);
             ShowFreeFeedback();
             freeProgress.Completed = practice.Attempts.Where(x => x.sessionId == practice.Current.id && x.correct)
                 .Select(x => x.taskIndex).Distinct().Count();
@@ -3808,7 +3827,8 @@ namespace EnglishDictationTool
                 freeHistoryIndex = -1; practice.SetViewedAttempt(-1);
             });
             freeSummary = new SessionSummaryView(SessionSummary.FromPractice(practice.Current, practice.Attempts, manual),
-                study.Settings.timerEnabled, study.Settings.timerPrecision);
+                study.Settings.timerEnabled, study.Settings.timerPrecision,
+                ledger.Snapshot(DateTime.Now), study.Settings.reduceMotion);
             freeSummary.SetAppearance(appearance, "free");
             foreach (Control control in freePracticeWindow.Controls) control.Visible = false;
             freePracticeWindow.Controls.Add(freeSummary); freeSummary.BringToFront(); freeSummary.Focus();
