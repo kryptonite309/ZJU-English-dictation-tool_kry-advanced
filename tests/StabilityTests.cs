@@ -375,6 +375,8 @@ namespace EnglishDictationTool
             Targeted();
             SmartReviewTests.Run(root);
             Check(true,"SmartReview module");
+            WordbookStudioTests.Run(root);
+            Check(true,"WordbookStudio module");
             Goals();
             Recovery();
             FreePractice();

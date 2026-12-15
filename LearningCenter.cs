@@ -20,6 +20,7 @@ namespace EnglishDictationTool
         public List<WordEntry> Selection { get; private set; }
         public string Mode { get; private set; }
         public string Kind { get; private set; }
+        public bool LibraryChanged { get; private set; }
 
         public LearningCenterForm(StudyStore study, PracticeStore practice, NotebookStore notebooks,
             DataLoader loader, LearningLedger goals, AppearanceStore appearance)
@@ -66,6 +67,13 @@ namespace EnglishDictationTool
             AddLink("学习统计", "查看学习记录和历史列表", Color.FromArgb(163, 184, 255), delegate
             {
                 using (var stats = new StatisticsForm(this.study, this.practice, this.appearance)) stats.ShowDialog(this);
+            });
+            AddLink("自建词库", "导入、检查和导出词书", Color.FromArgb(213, 179, 253), delegate
+            {
+                if (!WordbookStudio.Show(this, this.loader, this.loader.DataDirectory)) return;
+                LibraryChanged = true;
+                MessageBox.Show(this,"导入成功。可在新学或自由练习里选择新词书。","自建词库");
+                plan = SmartReview.Build(this.study, this.practice, this.notebooks, this.loader, DateTime.Now);
             });
             Arrange();
         }

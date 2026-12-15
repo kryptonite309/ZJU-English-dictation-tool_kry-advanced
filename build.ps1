@@ -48,6 +48,7 @@ if ($StabilityTests) {
         "$sourceDirectory\tests\StabilityTests.cs",
         "$sourceDirectory\tests\SpellingCoachTests.cs",
         "$sourceDirectory\tests\SmartReviewTests.cs",
+        "$sourceDirectory\tests\WordbookStudioTests.cs",
         "$sourceDirectory\tests\PhraseTests.cs")
 }
 
@@ -59,6 +60,7 @@ if ($StabilityTests) {
     /win32icon:"$sourceDirectory\app.ico" `
     /out:"$outputFile" `
     /reference:System.dll `
+    /reference:System.Xml.dll `
     /reference:System.Core.dll `
     /reference:System.Drawing.dll `
     /reference:System.IO.Compression.dll `
@@ -77,6 +79,7 @@ if ($StabilityTests) {
     "$sourceDirectory\PracticeLaunch.cs" `
     "$sourceDirectory\SpellingCoach.cs" `
     "$sourceDirectory\SmartReview.cs" `
+    "$sourceDirectory\WordbookStudio.cs" `
     "$sourceDirectory\LearningGoals.cs" `
     "$sourceDirectory\RewardVisuals.cs" `
     "$sourceDirectory\PhraseAnswers.cs" `

@@ -13,7 +13,10 @@ namespace EnglishDictationTool
             string mode, kind;
             using (var center = new LearningCenterForm(study, practice, notebooks, loader, ledger, appearance))
             {
-                if (center.ShowDialog(this) != DialogResult.OK) return;
+                DialogResult result = center.ShowDialog(this);
+                if (center.LibraryChanged) { PopulateBooks(); ApplyFreeSettingsControls(); }
+                UpdateDailyButtons();
+                if (result != DialogResult.OK) return;
                 selected = center.Selection;
                 mode = center.Mode;
                 kind = center.Kind;

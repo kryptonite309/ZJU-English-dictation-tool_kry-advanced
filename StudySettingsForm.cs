@@ -50,7 +50,7 @@ namespace EnglishDictationTool
         private ListView backupList;
         private TextBox backupPath;
         private ComboBox managedBook;
-        private TextBox renamedBook, importPath, importBook, importUnit;
+        private TextBox renamedBook;
         private Label managedBookSummary;
         private readonly Dictionary<string, Control> guideTargets =
             new Dictionary<string, Control>();
@@ -478,13 +478,12 @@ namespace EnglishDictationTool
         private void BuildLibraryTab(TabControl tabs)
         {
             FlowLayoutPanel page = Page(tabs, "词书管理");
-            page.Controls.Add(Label("可以把外部 CSV 导入现有词书或新建词书，也可以重命名整个词书。导入文件必须包含 english、chinese 两列，可另加 examples 和 part_of_speech（或 pos）列。", 1000));
+            page.Controls.Add(Label("在本机预览 CSV、TXT 或 XLSX，确认后新建词书或添加新单元。同名词书和单元不会被覆盖。可导出整本词书、单个单元或 CSV 模板。", 1000));
             managedBook = new DarkComboBox { Width = 360 };
             managedBook.SelectedIndexChanged += delegate
             {
                 string selected = managedBook.SelectedItem as string ?? string.Empty;
                 renamedBook.Text = selected;
-                importBook.Text = selected;
                 RefreshManagedBookSummary();
             };
             page.Controls.Add(Row("当前词书", managedBook, 320));
@@ -493,15 +492,13 @@ namespace EnglishDictationTool
             renamedBook = new TextBox { Width = 360 };
             page.Controls.Add(Row("重命名为", renamedBook, 320));
             page.Controls.Add(Button("重命名词书", delegate { RenameSelectedBook(); }));
-            page.Controls.Add(Label("导入外部 CSV", 1000));
-            importPath = new TextBox { Width = 620, ReadOnly = true };
-            page.Controls.Add(Row("所选文件", importPath, 320));
-            page.Controls.Add(Button("选择 CSV 文件", delegate { ChooseImportCsv(); }));
-            importBook = new TextBox { Width = 360 };
-            importUnit = new TextBox { Width = 360 };
-            page.Controls.Add(Row("导入到词书（可输入新名称）", importBook, 320));
-            page.Controls.Add(Row("单元名称", importUnit, 320));
-            page.Controls.Add(Button("导入 CSV", delegate { ImportCsv(); }));
+            page.Controls.Add(Button("自建词库与导出", delegate { OpenStudio(null); }));
+            page.Controls.Add(Button("为当前词书添加单元", delegate
+            {
+                string current = managedBook.SelectedItem as string;
+                if (current != null) OpenStudio(current);
+                else MessageBox.Show(this,"请先新建词书。","词书管理");
+            }));
             RefreshManagedBooks(null);
         }
 
@@ -524,7 +521,7 @@ namespace EnglishDictationTool
             string book = managedBook == null ? null : managedBook.SelectedItem as string;
             if (string.IsNullOrWhiteSpace(book))
             {
-                if (managedBookSummary != null) managedBookSummary.Text = "当前没有可用词书。可以在下方导入第一个 CSV。";
+                if (managedBookSummary != null) managedBookSummary.Text = "当前没有可用词书。可以在下方新建词书。";
                 return;
             }
             List<string> units = loader.GetUnitsForBook(book);
@@ -532,43 +529,12 @@ namespace EnglishDictationTool
             managedBookSummary.Text = book + "  " + units.Count + " 个单元  " + words + " 个词条";
         }
 
-        private void ChooseImportCsv()
+        private void OpenStudio(string existing)
         {
-            using (OpenFileDialog dialog = new OpenFileDialog())
-            {
-                dialog.Title = "选择要导入的词书 CSV";
-                dialog.Filter = "CSV 文件 (*.csv)|*.csv|所有文件 (*.*)|*.*";
-                dialog.CheckFileExists = true;
-                if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                try
-                {
-                    int count = loader.ValidateCsvFile(dialog.FileName);
-                    importPath.Text = dialog.FileName;
-                    importUnit.Text = Path.GetFileNameWithoutExtension(dialog.FileName);
-                    MessageBox.Show(this, "文件格式有效，共检测到 " + count + " 个词条。", "CSV 检查完成");
-                }
-                catch (Exception error) { MessageBox.Show(this, error.Message, "无法导入 CSV"); }
-            }
-        }
-
-        private void ImportCsv()
-        {
-            try
-            {
-                string book = DataLoader.ValidateDataName(importBook.Text, "词书名称");
-                string unit = DataLoader.ValidateDataName(importUnit.Text, "单元名称");
-                loader.ValidateCsvFile(importPath.Text);
-                string destination = Path.Combine(loader.DataDirectory, book, unit + ".csv");
-                bool overwrite = File.Exists(destination);
-                if (overwrite && MessageBox.Show(this, "目标单元已经存在，是否覆盖？\n" + book + " / " + unit,
-                    "确认覆盖", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
-                backups.Create(true, store.Settings.autoBackupKeep);
-                int count = loader.ValidateCsvFile(importPath.Text);
-                loader.ImportCsv(importPath.Text, book, unit, overwrite);
-                RefreshManagedBooks(book);
-                MessageBox.Show(this, "导入完成，共 " + count + " 个词条。重新打开设置后，每日配额中会显示新词书。", "导入完成");
-            }
-            catch (Exception error) { MessageBox.Show(this, error.Message, "导入失败"); }
+            List<string> before = loader.GetAvailableBooks();
+            if (!WordbookStudio.Show(this,loader,loader.DataDirectory,existing)) return;
+            RefreshManagedBooks(existing ?? loader.GetAvailableBooks().Except(before).FirstOrDefault());
+            MessageBox.Show(this,"导入成功。关闭设置后，自由练习与每日新学即会读取新词条。","自建词库");
         }
 
         private void RenameSelectedBook()
@@ -590,6 +556,15 @@ namespace EnglishDictationTool
                 {
                     loader.RenameBook(newName, oldName);
                     throw;
+                }
+                if (string.Equals(draft.examBook, oldName, StringComparison.OrdinalIgnoreCase))
+                    draft.examBook = newName;
+                if (string.Equals(draft.freeBook, oldName, StringComparison.OrdinalIgnoreCase))
+                    draft.freeBook = newName;
+                if (quotas.ContainsKey(oldName))
+                {
+                    quotas[newName] = quotas[oldName];
+                    quotas.Remove(oldName);
                 }
                 RefreshManagedBooks(newName);
                 MessageBox.Show(this, "词书已重命名。", "完成");
