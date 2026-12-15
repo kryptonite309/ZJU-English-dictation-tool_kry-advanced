@@ -5,4 +5,4 @@ using System.Reflection;
 [assembly: AssemblyProduct("ZJU English Dictation Tool KRY Advanced")]
 [assembly: AssemblyVersion(EnglishDictationTool.UpdateService.CurrentVersion + ".0")]
 [assembly: AssemblyFileVersion(EnglishDictationTool.UpdateService.CurrentVersion + ".0")]
-[assembly: AssemblyInformationalVersion(EnglishDictationTool.UpdateService.CurrentVersion)]
+[assembly: AssemblyInformationalVersion(EnglishDictationTool.UpdateService.ProductVersion)]

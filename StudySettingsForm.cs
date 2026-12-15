@@ -16,7 +16,16 @@ namespace EnglishDictationTool
         private readonly DataLoader loader;
         private readonly BackupService backups;
         private readonly AppearanceStore appearance;
-        private readonly PracticeStore practice;
+        private readonly SettingsRail navigation;
+        private readonly Label pageTitle;
+        private PalettePicker palette;
+        private CheckBox showWallpapers;
+        private bool backupLoaded, booksLoaded, voicesLoaded, countsLoaded;
+        private Label voiceHint;
+        private SettingsFold typeFold, archiveFold;
+        internal bool ReviewRequested { get; private set; }
+        internal event Action<string, string> BookChanged;
+        internal event Action ClearWrongRequested;
         private readonly PronunciationStore pronunciation;
         private readonly Panel freePracticePanel;
         private readonly Action<StudySettings, bool> collectFreeSettings;
@@ -52,13 +61,7 @@ namespace EnglishDictationTool
         private ComboBox managedBook;
         private TextBox renamedBook;
         private Label managedBookSummary;
-        private readonly Dictionary<string, Control> guideTargets =
-            new Dictionary<string, Control>();
-        private readonly Dictionary<string, string> guideTabs =
-            new Dictionary<string, string>();
-
-        internal event Action<string> GuideTabSelected;
-        internal event Func<string, bool> GuideActionRequested;
+        internal bool PreviewOnly { get; set; }
 
         public StudySettingsForm(StudyStore study, NotebookStore notebookStore,
             DataLoader dataLoader, BackupService backupService, AppearanceStore appearanceStore,
@@ -68,75 +71,136 @@ namespace EnglishDictationTool
             ModernUI.ApplyAppIcon(this);
             store = study; notebooks = notebookStore; loader = dataLoader; backups = backupService;
             appearance = appearanceStore;
-            practice = new PracticeStore(AppPaths.FindProjectRoot());
             freePracticePanel = freeSettingsPanel;
             collectFreeSettings = freeSettingsCollector;
             draft = new JavaScriptSerializer().Deserialize<StudySettings>(
                 new JavaScriptSerializer().Serialize(store.Settings));
-            pronunciation = new PronunciationStore(AppPaths.FindProjectRoot());
+            pronunciation = new PronunciationStore(store.ProjectRoot);
             pronunciationDraft = new JavaScriptSerializer().Deserialize<PronunciationSettings>(
                 new JavaScriptSerializer().Serialize(pronunciation.Settings));
             if (draft.defaultBookCounts == null) draft.defaultBookCounts = new Dictionary<string, int>();
-            Text = "大英默写器  设置";
+            Text = UpdateService.IsolatedPreview ? "设置 · 大英默写器体验版" : "设置 · 大英默写器";
             StartPosition = FormStartPosition.CenterParent;
-            ClientSize = ModernUI.FitWindow(1450, 900);
-            MinimumSize = new Size(1080, 690);
+            AutoScaleMode = AutoScaleMode.None;
+            ClientSize = ModernUI.FitWindow(1250, 865);
+            MinimumSize = new Size(1040, 664);
             BackColor = Theme.Background;
             ForeColor = Theme.Text;
             Font = Theme.UiFont;
-
-            TableLayoutPanel shell = new TableLayoutPanel { Dock = DockStyle.Fill,
-                ColumnCount = 1, RowCount = 2, BackColor = Theme.Background,
-                Margin = Padding.Empty, Padding = Padding.Empty };
-            shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-            shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 72f));
-            tabs = new ModernTabControl { Dock = DockStyle.Fill };
-            shell.Controls.Add(tabs, 0, 0);
-            FlowLayoutPanel saveBar = new FlowLayoutPanel { Dock = DockStyle.Fill,
-                FlowDirection = FlowDirection.RightToLeft, WrapContents = false,
-                BackColor = Theme.Background, Padding = new Padding(18, 10, 20, 10) };
-            persistentSaveButton = Button("保存设置", delegate { SaveSettings(); });
-            persistentSaveButton.Width = 210;
-            persistentSaveButton.Height = 48;
-            persistentSaveButton.Margin = new Padding(8, 0, 0, 0);
-            ((ModernButton)persistentSaveButton).Primary = true;
-            saveBar.Controls.Add(persistentSaveButton);
-            shell.Controls.Add(saveBar, 0, 1);
-            Controls.Add(shell);
+            SuspendLayout();
+            tabs = new SettingsPages();
+            BuildPlanTab(tabs);
             if (freePracticePanel != null)
             {
-                TabPage freePage = new TabPage("自由练习")
-                { BackColor = Theme.Background, ForeColor = Theme.Text };
-                tabs.TabPages.Add(freePage);
-                ModernCard freeCard = new ModernCard { Dock = DockStyle.Fill,
-                    Margin = new Padding(14), Padding = new Padding(12) };
-                freePage.Controls.Add(freeCard);
-                freePracticePanel.Dock = DockStyle.Fill;
-                freeCard.Controls.Add(freePracticePanel);
+                var free = Page(tabs, "自由练习");
+                free.Controls.Add(freePracticePanel);
+                freeTaskOrder = TaskOrder(draft.freeTaskOrder);
+                new SettingsFold(free, "调整题型先后", false, OrderEditor(freeTaskOrder));
             }
-            BuildPlanTab(tabs);
-            BuildLibraryTab(tabs);
             BuildAnswerTab(tabs);
-            BuildFavoritesTab(tabs);
             BuildShortcutTab(tabs);
-            BuildPronunciationTab(tabs);
-            BuildUpdateTab(tabs);
-            BuildAppearanceTab(tabs);
+            BuildLibraryTab(tabs);
+            BuildFavoritesTab(tabs);
             BuildCalendarTab(tabs);
+            BuildPronunciationTab(tabs);
+            BuildAppearanceTab(tabs);
             BuildBackupTab(tabs);
-            tabs.SelectedIndexChanged += delegate
+            BuildUpdateTab(tabs);
+            Theme.Apply(tabs);
+            foreach (TabPage p in tabs.TabPages)
             {
-                if (GuideTabSelected != null && tabs.SelectedTab != null)
-                    GuideTabSelected(tabs.SelectedTab.Text);
-            };
-            Theme.Apply(this);
+                var stack = (SettingsStack)p.Controls[0].Controls[0];
+                foreach (Label info in stack.Controls.OfType<Label>()) info.ForeColor = SettingsRail.Dim;
+                stack.ResumeLayout(true);
+            }
+
+            navigation = new SettingsRail(tabs);
+            var shell = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2,
+                RowCount = 1, BackColor = Theme.Background, Margin = Padding.Empty };
+            shell.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 218f));
+            shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            shell.Controls.Add(navigation, 0, 0);
+            var area = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3,
+                BackColor = Theme.Background, Padding = new Padding(20, 0, 20, 0), Margin = Padding.Empty };
+            area.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            area.RowStyles.Add(new RowStyle(SizeType.Absolute, 79f));
+            area.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            area.RowStyles.Add(new RowStyle(SizeType.Absolute, 78f));
+            shell.Controls.Add(area, 1, 0);
+            pageTitle = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
+                Font = new Font("Microsoft YaHei UI", 16, FontStyle.Bold), ForeColor = Theme.Text };
+            area.Controls.Add(pageTitle, 0, 0);
+            area.Controls.Add(tabs, 0, 1);
+            var footer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1,
+                Margin = Padding.Empty, Padding = new Padding(0, 14, 0, 14) };
+            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 118));
+            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 168));
+            footer.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            var hint = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
+                ForeColor = SettingsRail.Dim, AutoEllipsis = true,
+                Text = UpdateService.IsolatedPreview ? "体验版  ·  设置只保存在本目录" : "Ctrl + S  保存设置" };
+            Button cancel = Button("取消", delegate { Close(); });
+            cancel.Dock = DockStyle.Fill;
+            cancel.Margin = new Padding(0, 0, 10, 0);
+            ((ModernButton)cancel).Subtle = true;
+            persistentSaveButton = Button("保存设置", delegate { SaveSettings(); });
+            persistentSaveButton.Dock = DockStyle.Fill;
+            persistentSaveButton.Margin = Padding.Empty;
+            ((ModernButton)persistentSaveButton).Primary = true;
+            ((ModernButton)persistentSaveButton).PrimaryFill = SettingsRail.Accent;
+            footer.Controls.Add(hint, 0, 0);
+            footer.Controls.Add(cancel, 1, 0);
+            footer.Controls.Add(persistentSaveButton, 2, 0);
+            area.Controls.Add(footer, 0, 2);
+            Controls.Add(shell);
+            tabs.SelectedIndexChanged += delegate { PageChanged(); };
+            Shown += delegate { PageChanged(); navigation.FocusSelected(); };
+            PageChanged();
+            ResumeLayout(true);
+        }
+
+        private void PageChanged()
+        {
+            if (tabs.SelectedTab == null) return;
+            string page = tabs.SelectedTab.Text;
+            pageTitle.Text = page;
+            if (page == "单词朗读" && !voicesLoaded) LoadVoices();
+            if (page == "备份" && !backupLoaded) { RefreshBackups(); backupLoaded = true; }
+            if (page == "词书管理" && !booksLoaded) { RefreshManagedBooks(null); booksLoaded = true; }
+            navigation.SyncSelection();
+        }
+
+        protected override bool ProcessCmdKey(ref Message message, Keys keyData)
+        {
+            if (PreviewOnly) return true;
+            Control focus = FromHandle(message.HWnd);
+            if (focus is TextBox && focus.Tag is int) return base.ProcessCmdKey(ref message, keyData);
+            if (keyData == (Keys.Control | Keys.F)) { navigation.FindSettings(); return true; }
+            if (keyData == (Keys.Control | Keys.S)) { SaveSettings(); return true; }
+            if (keyData == Keys.Escape && !(focus is ComboBox && ((ComboBox)focus).DroppedDown))
+            {
+                if (!navigation.ClearFilter()) Close();
+                return true;
+            }
+            return base.ProcessCmdKey(ref message, keyData);
         }
 
         internal void SelectTab(string title)
         {
             TabPage page = tabs.TabPages.Cast<TabPage>().FirstOrDefault(x => x.Text.Contains(title));
-            if (page != null) tabs.SelectedTab = page;
+            if (page != null)
+            {
+                navigation.ClearFilter();
+                tabs.SelectedTab = page;
+                PageChanged();
+            }
+        }
+
+        internal void RequestReview()
+        {
+            if (SaveSettings()) ReviewRequested = true;
         }
 
         internal bool HasPersistentSaveButtonForTests()
@@ -147,48 +211,7 @@ namespace EnglishDictationTool
 
         internal Rectangle GuideTabScreen(string title)
         {
-            for (int index = 0; index < tabs.TabPages.Count; index++)
-            {
-                if (!tabs.TabPages[index].Text.Contains(title)) continue;
-                Rectangle tab = tabs.GetTabRect(index);
-                return tabs.RectangleToScreen(tab);
-            }
-            return Rectangle.Empty;
-        }
-
-        private bool RequestGuideAction(string key)
-        {
-            return GuideActionRequested != null && GuideActionRequested(key);
-        }
-
-        private void RegisterGuideTarget(string key, string tab, Control control)
-        {
-            guideTargets[key] = control;
-            guideTabs[key] = tab;
-        }
-
-        internal Rectangle SelectGuideTarget(string key)
-        {
-            string tab;
-            if (guideTabs.TryGetValue(key, out tab)) SelectTab(tab);
-            Control target;
-            if (!guideTargets.TryGetValue(key, out target) || target == null)
-                return Rectangle.Empty;
-            Control parent = target.Parent;
-            while (parent != null && !(parent is ScrollableControl)) parent = parent.Parent;
-            ScrollableControl scrollable = parent as ScrollableControl;
-            if (scrollable != null) scrollable.ScrollControlIntoView(target);
-            target.Update();
-            return GuideTargetScreen(key);
-        }
-
-        internal Rectangle GuideTargetScreen(string key)
-        {
-            Control target;
-            if (!guideTargets.TryGetValue(key, out target) || target == null
-                || target.IsDisposed || !target.Visible)
-                return Rectangle.Empty;
-            return target.RectangleToScreen(target.ClientRectangle);
+            return navigation.ScreenBounds(title);
         }
 
         public void DetachFreeSettings()
@@ -209,35 +232,12 @@ namespace EnglishDictationTool
             TabPage page = new TabPage(title) { BackColor = Theme.Background, ForeColor = Theme.Text };
             tabs.TabPages.Add(page);
             ModernCard card = new ModernCard { Dock = DockStyle.Fill,
-                Margin = new Padding(14), Padding = new Padding(12) };
+                Margin = Padding.Empty, Padding = new Padding(9, 18, 9, 16) };
             page.Controls.Add(card);
-            FlowLayoutPanel flow = new FlowLayoutPanel { Dock = DockStyle.Fill,
-                FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true,
-                BackColor = ModernUI.Card, Padding = new Padding(15) };
+            var flow = new SettingsStack();
+            flow.SuspendLayout();
             card.Controls.Add(flow);
             return flow;
-        }
-
-        private static FlowLayoutPanel Section(FlowLayoutPanel page, string title,
-            string description, int height)
-        {
-            ModernGroupBox group = new ModernGroupBox { Text = title, Width = 635,
-                Height = height, Margin = new Padding(8), Padding = new Padding(12),
-                BackColor = ModernUI.Card, ForeColor = Theme.Text };
-            FlowLayoutPanel body = new FlowLayoutPanel { Location = new Point(15, 35),
-                Width = 603, Height = Math.Max(80, height - 50),
-                FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true,
-                BackColor = ModernUI.Card, Padding = new Padding(4) };
-            if (!string.IsNullOrWhiteSpace(description))
-            {
-                Label intro = Label(description, 570);
-                intro.ForeColor = Theme.MutedText;
-                intro.BackColor = ModernUI.Card;
-                body.Controls.Add(intro);
-            }
-            group.Controls.Add(body);
-            page.Controls.Add(group);
-            return body;
         }
 
         private static Label Label(string text, int width)
@@ -251,14 +251,25 @@ namespace EnglishDictationTool
 
         private static Panel Row(string label, Control input, int labelWidth)
         {
-            labelWidth = Math.Max(300, labelWidth);
             Label title = Label(label, labelWidth);
-            Panel row = new Panel { Width = Math.Max(570, labelWidth + input.Width + 20),
-                Height = Math.Max(title.Height + 8, input.Height + 12), BackColor = ModernUI.Card };
-            title.Location = new Point(0, 4);
-            input.Location = new Point(labelWidth + 8, Math.Max(4, (row.Height - input.Height) / 2));
+            title.AutoEllipsis = true;
+            input.AccessibleName = label;
+            if (input is NumericUpDown) return new SettingsNumberRow(title, (NumericUpDown)input);
+            int preferred = input.Width;
+            Panel row = new Panel { Width = 730, Height = Math.Max(49, input.Height + 14),
+                BackColor = ModernUI.Card };
             row.Controls.Add(title);
             row.Controls.Add(input);
+            Action size = delegate
+            {
+                int width = Math.Min(preferred, Math.Max(70, row.Width - 210));
+                int edge = row.Width - width;
+                title.SetBounds(0, 0, Math.Max(30, edge - 12), row.Height);
+                input.SetBounds(edge, Math.Max(0, (row.Height - input.Height) / 2), width, input.Height);
+            };
+            row.Resize += delegate { size(); };
+            input.SizeChanged += delegate { size(); };
+            size();
             return row;
         }
 
@@ -272,14 +283,16 @@ namespace EnglishDictationTool
         {
             int measured = TextRenderer.MeasureText(text ?? string.Empty, Theme.UiFont,
                 new Size(560, int.MaxValue), TextFormatFlags.WordBreak).Height;
-            return new CheckBox { Text = text, Checked = value, Width = 570,
+            return new SettingsCheck { Text = text, Checked = value, Width = 570,
                 Height = Math.Max(38, measured + 9),
                 BackColor = ModernUI.Card, ForeColor = Theme.Text };
         }
 
         private static Button Button(string text, EventHandler click)
         {
-            Button button = new ModernButton { Text = text, Width = 175, Height = 46 };
+            Button button = new ModernButton { Text = text, Width = Math.Max(176,
+                TextRenderer.MeasureText(text, Theme.UiFont).Width + 34), Height = 46 };
+            ((ModernButton)button).AllowKeyboard();
             button.Click += click;
             return button;
         }
@@ -287,131 +300,186 @@ namespace EnglishDictationTool
         private void BuildPlanTab(TabControl tabs)
         {
             FlowLayoutPanel page = Page(tabs, "每日计划");
-            page.FlowDirection = FlowDirection.LeftToRight;
-            page.WrapContents = true;
-            page.Padding = new Padding(14);
-            FlowLayoutPanel quantities = Section(page, "每日学习目标",
-                "三个部分可以分别进入；完成后再次进入会抽取下一批。", 318);
-            RegisterGuideTarget("daily_plan", "每日计划", quantities.Parent);
             dailyGoal = Number(draft.dailyWordGoal, 1, 9999);
-            reduceMotion = Check("减少动效，保留作答与达标提示", draft.reduceMotion);
-            FlowLayoutPanel goals = Section(page, "每日目标",
-                "每天 04:01 开始。所有模式共用，答对同一个词只计一次，订正也算。", 218);
-            goals.Controls.Add(Row("当天答对的不同词数", dailyGoal, 360));
-            goals.Controls.Add(reduceMotion);
             a = Number(draft.newCount, 0, 10000);
             b = Number(draft.listCount, 0, 10000);
             c = Number(draft.problemCount, 0, 10000);
-            quantities.Controls.Add(Row("每日新学词数（建议 20）", a, 360));
-            quantities.Controls.Add(Row("历史列表复习数量（建议 4）", b, 360));
-            quantities.Controls.Add(Row("错题与易错词复习数量（建议 15）", c, 360));
-            random = Check("随机跨单元抽取（关闭时按书本和单元顺序）", draft.randomExtraction);
-            overlap = Check("同一词允许当天同时进入列表复习与错题复习", draft.allowOverlap);
-            carryCount = Check("跨日优先词计入每日新学词数", draft.carryOverCountsInNewCount);
-            carryPreview = Check("跨日优先词重新展示单词、例句和释义", draft.carryOverPreview);
-            FlowLayoutPanel rules = Section(page, "抽取与跨日规则",
-                "保持单元顺序时会从当前单元继续向后抽取。", 318);
-            rules.Controls.Add(random); rules.Controls.Add(overlap);
-            rules.Controls.Add(carryCount); rules.Controls.Add(carryPreview);
-            FlowLayoutPanel quotaSection = Section(page, "默认词书配额",
-                "抽取前仍可逐次调整；名称旁显示尚未提取的余量。", 245);
-            Dictionary<string, int> available = store.AvailableCounts();
+            var goalRow = Row("每天答对的不同词数", dailyGoal, 330);
+            page.Controls.Add(goalRow);
+            page.Controls.Add(Label("每天 04:01 开始计算。新学、复习和自由练习都计入目标，订正也算。", 720));
+            new SettingsFold(page, "每轮学习数量", true,
+                Row("新学词数", a, 300), Row("复习历史列表数", b, 300), Row("错题与易错词数", c, 300));
+            random = Check("跨单元随机抽取", draft.randomExtraction);
+            overlap = Check("同一个词当天可同时参加列表复习和错题复习", draft.allowOverlap);
+            carryCount = Check("跨日优先词计入新学词数", draft.carryOverCountsInNewCount);
+            carryPreview = Check("跨日优先词重新预习", draft.carryOverPreview);
+            var quotaRows = new List<Control> { random, overlap, carryCount, carryPreview,
+                Label("下方设置每本词书的新学配额。开始前还可以调整。", 710) };
             foreach (string book in loader.GetAvailableBooks())
             {
                 int current = draft.defaultBookCounts.ContainsKey(book) ? draft.defaultBookCounts[book] : 0;
                 NumericUpDown count = Number(current, 0, 10000);
                 quotas.Add(book, count);
-                quotaSection.Controls.Add(Row(book + "  可抽 "
-                    + (available.ContainsKey(book) ? available[book] : 0), count, 360));
+                quotaRows.Add(Row(book, count, 360));
             }
-            Button save = Button("保存每日计划", delegate { SaveSettings(); });
-            ((ModernButton)save).Primary = true;
-            quotaSection.Controls.Add(save);
+            var quotaFold = new SettingsFold(page, "抽取规则与词书配额", false, quotaRows.ToArray());
+            quotaFold.Click += delegate
+            {
+                if (!quotaFold.Expanded || countsLoaded) return;
+                RefreshAvailableCounts();
+            };
+            reduceMotion = Check("减少动效，保留答对和达标提示", draft.reduceMotion);
+            timerEnabled = Check("显示并记录学习用时", draft.timerEnabled);
+            timerPrecision = new DarkComboBox { Width = 260 };
+            timerPrecision.Items.AddRange(new object[] { "精确到分钟", "精确到毫秒" });
+            timerPrecision.SelectedIndex = draft.timerPrecision == "millisecond" ? 1 : 0;
+            new SettingsFold(page, "计时与动效", false, reduceMotion, timerEnabled,
+                Row("计时器精度", timerPrecision, 320),
+                Label("暂停、切换窗口或离开练习后停止计时。统计按分钟显示。", 710));
+        }
+
+        // Counting unstudied entries reads every book. Do it only when
+        // the user actually opens the quota editor.
+        private void RefreshAvailableCounts()
+        {
+            Dictionary<string, int> available = store.AvailableCounts();
+            foreach (var book in quotas)
+            {
+                int count;
+                available.TryGetValue(book.Key, out count);
+                var label = book.Value.Parent.Controls.OfType<Label>().First();
+                label.Text = book.Key + "  ·  可抽 " + count;
+            }
+            countsLoaded = true;
+        }
+
+        private static FlowLayoutPanel Buttons(params Button[] buttons)
+        {
+            var panel = new FlowLayoutPanel { Width = 720, Height = 58, WrapContents = true,
+                BackColor = ModernUI.Card, Margin = new Padding(0, 2, 0, 4) };
+            foreach (var b in buttons)
+            {
+                b.Margin = new Padding(3, 4, 9, 4);
+                panel.Controls.Add(b);
+            }
+            panel.Resize += delegate
+            {
+                int x = 0, y = 0, h = 0;
+                foreach (var b in buttons)
+                {
+                    if (x > 0 && x + b.Width + b.Margin.Horizontal > panel.Width)
+                    { y += h; h = 0; x = 0; }
+                    x += b.Width + b.Margin.Horizontal;
+                    h = Math.Max(h, b.Height + b.Margin.Vertical);
+                }
+                if (panel.Height != y + h) panel.Height = y + h;
+            };
+            return panel;
         }
 
         private void BuildAnswerTab(TabControl tabs)
         {
             FlowLayoutPanel page = Page(tabs, "答题与归档");
-            page.Controls.Add(Label("例句填空、听写、普通拼写可以同时开启；每个学习部分可分别调整题型先后和单词顺序。", 1000));
-            newExample = Check("新学：例句填空", draft.newExample);
-            newDictation = Check("新学：听写", draft.newDictation);
-            newSpelling = Check("新学：普通拼写", draft.newSpelling);
-            listExample = Check("历史列表复习：例句填空", draft.listExample);
-            listDictation = Check("历史列表复习：听写", draft.listDictation);
-            listSpelling = Check("历史列表复习：普通拼写", draft.listSpelling);
-            problemExample = Check("错题/易错词复习：例句填空", draft.problemExample);
-            problemDictation = Check("错题/易错词复习：听写", draft.problemDictation);
-            problemSpelling = Check("错题/易错词复习：普通拼写", draft.problemSpelling);
-            freeExample = Check("自由练习：例句填空", draft.freeExample);
-            freeDictation = Check("自由练习：听写", draft.freeDictation);
-            freeSpelling = Check("自由练习：普通拼写", draft.freeSpelling);
-            problemFreeExample = Check("错题自由模式：例句填空", draft.problemFreeExample);
-            problemFreeDictation = Check("错题自由模式：听写", draft.problemFreeDictation);
-            problemFreeSpelling = Check("错题自由模式：普通拼写", draft.problemFreeSpelling);
-            foreach (CheckBox item in new[] { newExample, newDictation, newSpelling,
-                listExample, listDictation, listSpelling, problemExample, problemDictation,
-                problemSpelling, freeExample, freeDictation, freeSpelling,
-                problemFreeExample, problemFreeDictation, problemFreeSpelling }) page.Controls.Add(item);
+            relaxedPhrases = Check("词组宽松判定", !draft.strictPhrases);
+            fuzzy = Check("接受手动添加的答案和单词的斜线变体", draft.fuzzyAnswers);
+            page.Controls.Add(relaxedPhrases);
+            page.Controls.Add(Label("斜线选一项，括号内容可省略，sb.、sth. 和 one’s 可换成对应代词。例句仍按原句词形判定。", 720));
+            page.Controls.Add(fuzzy);
+            Button acceptedAnswers = Button("管理可接受答案", delegate
+            {
+                using (var form = new AcceptedAnswersForm(store, loader)) form.ShowDialog(this);
+            });
+            page.Controls.Add(acceptedAnswers);
+            exampleFirstLetter = Check("例句先提示首字母，再显示中文释义", draft.exampleFirstLetterHints);
+            dictationMeaningHint = Check("听写时，输入框为空可用提示键查看释义", draft.dictationMeaningHint);
+            reviewFirstLetter = Check("每日错题复习的拼写题直接显示首字母", notebooks.ReviewFirstLetter);
+            new SettingsFold(page, "作答提示", true, exampleFirstLetter, dictationMeaningHint, reviewFirstLetter);
 
             newQuestionOrder = QuestionOrderCombo(draft.newQuestionOrder);
             listQuestionOrder = QuestionOrderCombo(draft.listQuestionOrder);
             problemQuestionOrder = QuestionOrderCombo(draft.problemQuestionOrder);
-            freeQuestionOrder = QuestionOrderCombo(draft.freeQuestionOrder);
-            page.Controls.Add(Row("新学单词顺序", newQuestionOrder, 320));
-            page.Controls.Add(Row("历史列表复习单词顺序", listQuestionOrder, 320));
-            page.Controls.Add(Row("错题复习单词顺序", problemQuestionOrder, 320));
-            page.Controls.Add(Row("自由练习单词顺序", freeQuestionOrder, 320));
-            newTaskOrder = AddTaskOrderEditor(page, "新学题型顺序", draft.newTaskOrder);
-            listTaskOrder = AddTaskOrderEditor(page, "历史列表复习题型顺序", draft.listTaskOrder);
-            problemTaskOrder = AddTaskOrderEditor(page, "错题复习题型顺序", draft.problemTaskOrder);
-            freeTaskOrder = AddTaskOrderEditor(page, "自由练习题型顺序", draft.freeTaskOrder);
-            problemFreeTaskOrder = AddTaskOrderEditor(page, "错题自由模式题型顺序",
-                draft.problemFreeTaskOrder);
-            problemFreeShowFirstLetter = Check("错题自由模式普通拼写直接显示首字母",
-                draft.problemFreeShowFirstLetter);
-            problemFreeRetryOnWrong = Check("错题自由模式答错后复现（默认开启）",
-                draft.problemFreeRetryOnWrong);
-            page.Controls.Add(problemFreeShowFirstLetter);
-            page.Controls.Add(problemFreeRetryOnWrong);
-            exampleFirstLetter = Check("所有例句填空启用分阶段首字母提示（默认开启）",
-                draft.exampleFirstLetterHints);
-            page.Controls.Add(exampleFirstLetter);
-            page.Controls.Add(Label("例句题开始时不会直接显示提示；按提示键后显示首字母，再按一次显示中文，最后提交。关闭首字母后，第一次按键直接显示中文。", 1000));
-            dictationMeaningHint = Check("听写输入框为空时，按提示键显示中文释义",
-                draft.dictationMeaningHint);
-            page.Controls.Add(dictationMeaningHint);
+            newTaskOrder = TaskOrder(draft.newTaskOrder);
+            listTaskOrder = TaskOrder(draft.listTaskOrder);
+            problemTaskOrder = TaskOrder(draft.problemTaskOrder);
+            problemFreeTaskOrder = TaskOrder(draft.problemFreeTaskOrder);
+            var modes = new List<Control>();
+            var newModes = Modes("新学", draft.newExample, draft.newDictation, draft.newSpelling,
+                newQuestionOrder, newTaskOrder, out newExample, out newDictation, out newSpelling);
+            modes.Add(newModes);
+            modes.Add(Modes("历史列表复习", draft.listExample, draft.listDictation, draft.listSpelling,
+                listQuestionOrder, listTaskOrder, out listExample, out listDictation, out listSpelling));
+            modes.Add(Modes("错题与易错词复习", draft.problemExample, draft.problemDictation, draft.problemSpelling,
+                problemQuestionOrder, problemTaskOrder, out problemExample, out problemDictation, out problemSpelling));
+            if (freePracticePanel == null || collectFreeSettings == null)
+            {
+                freeQuestionOrder = QuestionOrderCombo(draft.freeQuestionOrder);
+                freeTaskOrder = TaskOrder(draft.freeTaskOrder);
+                modes.Add(Modes("自由练习", draft.freeExample, draft.freeDictation, draft.freeSpelling,
+                    freeQuestionOrder, freeTaskOrder, out freeExample, out freeDictation, out freeSpelling));
+            }
+            modes.Add(Modes("错题自由模式", draft.problemFreeExample, draft.problemFreeDictation,
+                draft.problemFreeSpelling, null, problemFreeTaskOrder,
+                out problemFreeExample, out problemFreeDictation, out problemFreeSpelling));
+            problemFreeShowFirstLetter = Check("错题自由模式拼写题直接显示首字母", draft.problemFreeShowFirstLetter);
+            problemFreeRetryOnWrong = Check("错题自由模式答错后重试", draft.problemFreeRetryOnWrong);
+            modes.Add(problemFreeShowFirstLetter);
+            modes.Add(problemFreeRetryOnWrong);
+            typeFold = new SettingsFold(page, "题型与出题顺序", false, modes.ToArray());
+
             exampleTarget = Number(draft.exampleCorrectTarget, 0, 99);
             dictationTarget = Number(draft.dictationCorrectTarget, 0, 99);
             spellingTarget = Number(draft.spellingCorrectTarget, 0, 99);
-            page.Controls.Add(Row("错题转易错：例句首次答对次数", exampleTarget, 320));
-            page.Controls.Add(Row("错题转易错：听写首次答对次数", dictationTarget, 320));
-            page.Controls.Add(Row("错题转易错：拼写首次答对次数", spellingTarget, 320));
-            page.Controls.Add(Label("三个门槛需要同时满足；复现答对不计次数。单词仍只能通过手动“斩”进入已掌握。", 1000));
-            relaxedPhrases = Check("词组宽松判定（推荐）", !draft.strictPhrases);
-            page.Controls.Add(relaxedPhrases);
-            page.Controls.Add(Label("斜线选一项，括号可省略。可用代词替换 sb.、sth. 和 one’s。例句仍按句中词形判定，关闭后按原文判定。", 1000));
-            fuzzy = Check("额外接受手动答案和单词的斜线变体", draft.fuzzyAnswers);
-            reviewFirstLetter = Check("自由错题拼写直接显示首字母", notebooks.ReviewFirstLetter);
-            dueOnly = Check("仅从达到下方间隔天数的错题/易错词中抽取（默认关闭）", draft.reviewDueOnly);
-            page.Controls.Add(fuzzy); page.Controls.Add(reviewFirstLetter); page.Controls.Add(dueOnly);
-            days = new TextBox { Width = 400, Text = string.Join(",", draft.reviewDays ?? new[] { 1, 3, 7, 14 }) };
-            page.Controls.Add(Row("复习间隔天数（逗号分隔）", days, 320));
-            RegisterGuideTarget("question_types", "答题与归档", newTaskOrder.Parent);
-            Button acceptedAnswers = Button("管理可接受答案", delegate
-            {
-                if (RequestGuideAction("accepted_answers")) return;
-                new AcceptedAnswersForm(store, loader).ShowDialog(this);
-            });
+            dueOnly = Check("只抽取已到复习时间的错题和易错词", draft.reviewDueOnly);
+            days = new TextBox { Width = 275, Text = string.Join(",", draft.reviewDays ?? new[] { 1, 3, 7, 14 }) };
             Button manageNotebooks = Button("管理全部单词本", delegate
             {
-                if (RequestGuideAction("notebooks")) return;
-                new NotebookManagerForm(loader, notebooks, (Keys)draft.favoriteKey).ShowDialog(this);
+                using (var form = new NotebookManagerForm(loader, notebooks, (Keys)draft.favoriteKey))
+                    form.ShowDialog(this);
             });
-            page.Controls.Add(acceptedAnswers);
-            page.Controls.Add(manageNotebooks);
-            RegisterGuideTarget("accepted_answers", "答题与归档", acceptedAnswers);
-            RegisterGuideTarget("notebooks", "答题与归档", manageNotebooks);
-            page.Controls.Add(Button("保存设置", delegate { SaveSettings(); }));
+            var recent = Button("最近 5 次操作", delegate
+            {
+                using (var form = new NotebookManagerForm(loader, notebooks, (Keys)draft.favoriteKey))
+                { form.ShowRecent(); form.ShowDialog(this); }
+            });
+            var clear = Button("清空错题本", delegate { if (ClearWrongRequested != null) ClearWrongRequested(); });
+            clear.Visible = freePracticePanel != null;
+            archiveFold = new SettingsFold(page, "复习间隔与单词本", false, dueOnly,
+                Row("间隔天数，用逗号分隔", days, 320),
+                Label("错题转入易错本需要同时满足以下三项。只计首次作答，“斩”可手动移入已掌握。", 720),
+                Row("例句首次答对次数", exampleTarget, 320), Row("听写首次答对次数", dictationTarget, 320),
+                Row("拼写首次答对次数", spellingTarget, 320), Buttons(manageNotebooks, recent, clear));
+        }
+
+        private static Panel Modes(string title, bool examples, bool listen, bool spelling,
+            ComboBox order, ListBox tasks, out CheckBox example, out CheckBox dictation, out CheckBox word)
+        {
+            var panel = new Panel { Width = 720, Height = 207 };
+            var caption = Label(title, 245);
+            caption.Location = new Point(0, 3);
+            panel.Controls.Add(caption);
+            if (order != null)
+            {
+                order.Width = 205;
+                order.Location = new Point(panel.Width - order.Width, 6);
+                order.Anchor = AnchorStyles.Right | AnchorStyles.Top;
+                panel.Controls.Add(order);
+            }
+            example = Check("例句填空", examples);
+            dictation = Check("听写", listen);
+            word = Check("普通拼写", spelling);
+            int x = 0;
+            foreach (var option in new[] { example, dictation, word })
+            {
+                option.AccessibleName = title + " " + option.Text;
+                option.SetBounds(x, 46, 165, 40);
+                panel.Controls.Add(option);
+                x += 168;
+            }
+            var editor = OrderEditor(tasks);
+            editor.SetBounds(0, 92, panel.Width, 112);
+            editor.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top;
+            panel.Controls.Add(editor);
+            return panel;
         }
 
         private static ComboBox QuestionOrderCombo(string value)
@@ -438,25 +506,41 @@ namespace EnglishDictationTool
             return display == "例句填空" ? "example" : display == "听写" ? "dictation" : "spelling";
         }
 
-        private static ListBox AddTaskOrderEditor(FlowLayoutPanel page, string title,
-            IEnumerable<string> order)
+        private static ListBox TaskOrder(IEnumerable<string> order)
         {
-            Panel panel = new Panel { Width = 1040, Height = 150, BackColor = Theme.Background };
-            Label caption = Label(title + "（选中后上移/下移）", 360);
-            caption.Location = new Point(0, 4);
-            ListBox list = new ListBox { Location = new Point(370, 4), Width = 300, Height = 132,
-                BackColor = Theme.Surface, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle };
+            var list = new ListBox { Width = 240, Height = 106, IntegralHeight = false,
+                BackColor = Theme.Surface, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle,
+                AccessibleName = "题型先后顺序" };
             foreach (string mode in order ?? new[] { "example", "dictation", "spelling" })
                 list.Items.Add(ModeDisplay(mode));
             foreach (string mode in new[] { "example", "dictation", "spelling" })
                 if (!list.Items.Contains(ModeDisplay(mode))) list.Items.Add(ModeDisplay(mode));
+            list.SelectedIndex = 0;
+            return list;
+        }
+
+        private static Panel OrderEditor(ListBox list)
+        {
+            var panel = new Panel { Width = 720, Height = 112 };
+            var caption = Label("题型先后", 143);
+            caption.Location = new Point(1, 1);
             Button up = Button("上移", delegate { MoveSelected(list, -1); });
             Button down = Button("下移", delegate { MoveSelected(list, 1); });
-            up.Width = down.Width = 120;
-            up.Location = new Point(690, 16); down.Location = new Point(690, 72);
-            panel.Controls.Add(caption); panel.Controls.Add(list); panel.Controls.Add(up); panel.Controls.Add(down);
-            page.Controls.Add(panel);
-            return list;
+            up.Width = down.Width = 100;
+            panel.Controls.Add(caption);
+            panel.Controls.Add(list);
+            panel.Controls.Add(up);
+            panel.Controls.Add(down);
+            Action fit = delegate
+            {
+                int right = panel.Width - 100;
+                up.Location = new Point(right, 1);
+                down.Location = new Point(right, 60);
+                list.SetBounds(153, 1, Math.Max(80, right - 166), 106);
+            };
+            panel.Resize += delegate { fit(); };
+            fit();
+            return panel;
         }
 
         private static void MoveSelected(ListBox list, int delta)
@@ -478,7 +562,7 @@ namespace EnglishDictationTool
         private void BuildLibraryTab(TabControl tabs)
         {
             FlowLayoutPanel page = Page(tabs, "词书管理");
-            page.Controls.Add(Label("在本机预览 CSV、TXT 或 XLSX，确认后新建词书或添加新单元。同名词书和单元不会被覆盖。可导出整本词书、单个单元或 CSV 模板。", 1000));
+            page.Controls.Add(Label("支持 CSV、TXT 和 XLSX。导入前可预览，同名词书与单元会保留。", 750));
             managedBook = new DarkComboBox { Width = 360 };
             managedBook.SelectedIndexChanged += delegate
             {
@@ -491,15 +575,15 @@ namespace EnglishDictationTool
             page.Controls.Add(managedBookSummary);
             renamedBook = new TextBox { Width = 360 };
             page.Controls.Add(Row("重命名为", renamedBook, 320));
-            page.Controls.Add(Button("重命名词书", delegate { RenameSelectedBook(); }));
-            page.Controls.Add(Button("自建词库与导出", delegate { OpenStudio(null); }));
-            page.Controls.Add(Button("为当前词书添加单元", delegate
+            page.Controls.Add(Buttons(Button("重命名词书", delegate { RenameSelectedBook(); }),
+                Button("自建词库与导出", delegate { OpenStudio(null); }),
+                Button("为当前词书添加单元", delegate
             {
                 string current = managedBook.SelectedItem as string;
                 if (current != null) OpenStudio(current);
                 else MessageBox.Show(this,"请先新建词书。","词书管理");
-            }));
-            RefreshManagedBooks(null);
+            })));
+            page.Controls.Add(Label("导入和重命名会立即生效。", 710));
         }
 
         private void RefreshManagedBooks(string select)
@@ -534,6 +618,8 @@ namespace EnglishDictationTool
             List<string> before = loader.GetAvailableBooks();
             if (!WordbookStudio.Show(this,loader,loader.DataDirectory,existing)) return;
             RefreshManagedBooks(existing ?? loader.GetAvailableBooks().Except(before).FirstOrDefault());
+            if (BookChanged != null) BookChanged(null, null);
+            if (countsLoaded) RefreshAvailableCounts();
             MessageBox.Show(this,"导入成功。关闭设置后，自由练习与每日新学即会读取新词条。","自建词库");
         }
 
@@ -565,7 +651,11 @@ namespace EnglishDictationTool
                 {
                     quotas[newName] = quotas[oldName];
                     quotas.Remove(oldName);
+                    Label text = quotas[newName].Parent.Controls.OfType<Label>().FirstOrDefault();
+                    if (text != null) text.Text = newName + text.Text.Substring(oldName.Length);
+                    quotas[newName].AccessibleName = newName;
                 }
+                if (BookChanged != null) BookChanged(oldName, newName);
                 RefreshManagedBooks(newName);
                 MessageBox.Show(this, "词书已重命名。", "完成");
             }
@@ -607,7 +697,6 @@ namespace EnglishDictationTool
         private void BuildFavoritesTab(TabControl tabs)
         {
             FlowLayoutPanel page = Page(tabs, "收藏夹");
-            page.Controls.Add(Label("创建、重命名和管理多个收藏夹，同一单词可同时属于多个收藏夹。收藏不会改变错题本、易错本或已掌握状态。", 1000));
             Label summary = Label(string.Empty, 1000);
             Action refresh = delegate
             {
@@ -623,14 +712,14 @@ namespace EnglishDictationTool
                 refresh();
             });
             manage.Width = 260; page.Controls.Add(manage);
-            page.Controls.Add(Label("学习展示、答题及回看页面：按收藏快捷键加入或移出快捷收藏夹，点击“收藏到…”多选归属。快捷键在“快捷键”页修改。", 1000));
-            page.Controls.Add(Label("自由练习：将练习来源设为“收藏夹”，再选择全部收藏或某个收藏夹。", 1000));
+            page.Controls.Add(Label("用收藏快捷键快速收录单词。点“收藏到…”可同时选多个收藏夹。", 780));
+            page.Controls.Add(Label("要复习收藏词，请在自由练习中把来源改为“收藏夹”。", 780));
         }
 
         private void BuildShortcutTab(TabControl tabs)
         {
             FlowLayoutPanel page = Page(tabs, "快捷键");
-            page.Controls.Add(Label("点击快捷键框后直接按键。冲突的组合不允许保存。", 800));
+            page.Controls.Add(Label("点选输入框，按下新组合键。预习和例句提示可以共用一个按键。", 780));
             previewKey = Shortcut(draft.previewKey, true);
             exampleHintKey = Shortcut(draft.exampleHintKey, true);
             previousPageKey = Shortcut(draft.previousPageKey, false);
@@ -640,58 +729,40 @@ namespace EnglishDictationTool
             undoKey = Shortcut(draft.undoKey, false);
             backupKey = Shortcut(draft.manualBackupKey, false);
             pauseKey = Shortcut(draft.pauseKey, true, true);
-            Panel shortcutGuideRow = Row("展示下一层", previewKey, 320);
+            speechReplayKey = Shortcut(pronunciationDraft.replayKey, false);
+            Panel shortcutGuideRow = Row("预习下一层", previewKey, 320);
             page.Controls.Add(shortcutGuideRow);
-            page.Controls.Add(Row("例句提示 / 提交（默认 Enter）", exampleHintKey, 320));
-            page.Controls.Add(Row("翻到上一页（默认 Shift+Q）", previousPageKey, 320));
-            page.Controls.Add(Row("翻到下一页（默认 Shift+E）", nextPageKey, 320));
-            page.Controls.Add(Row("快捷收藏夹加入 / 移出（默认 Ctrl+L）", favoriteKey, 380));
+            page.Controls.Add(Row("例句提示与提交", exampleHintKey, 320));
+            page.Controls.Add(Row("重播单词", speechReplayKey, 320));
+            page.Controls.Add(Row("上一页", previousPageKey, 320));
+            page.Controls.Add(Row("下一页", nextPageKey, 320));
+            page.Controls.Add(Row("加入或移出快捷收藏夹", favoriteKey, 320));
             page.Controls.Add(Row("斩当前词", masteryKey, 320));
             page.Controls.Add(Row("撤销上一个词", undoKey, 320));
+            page.Controls.Add(Row("暂停或继续", pauseKey, 320));
             page.Controls.Add(Row("手动备份", backupKey, 320));
-            page.Controls.Add(Row("暂停 / 继续（默认 Esc）", pauseKey, 320));
-            RegisterGuideTarget("study_controls", "快捷键", shortcutGuideRow);
             undoLimit = Number(draft.undoLimit, 0, 5);
-            backupMinutes = Number(draft.autoBackupMinutes, 1, 1440);
-            backupKeep = Number(draft.autoBackupKeep, 1, 100);
-            page.Controls.Add(Row("保留撤销步数（最多 5）", undoLimit, 320));
-            page.Controls.Add(Row("自动备份间隔（分钟，默认 10）", backupMinutes, 320));
-            page.Controls.Add(Row("自动备份最多保留份数（默认 6）", backupKeep, 320));
-            backupBeforeEnd = Check("手动结束列表前自动创建一份手动备份（默认开启）",
-                draft.backupBeforeManualEnd);
-            timerEnabled = Check("学习页面显示并记录计时器（默认开启）", draft.timerEnabled);
-            timerPrecision = new DarkComboBox { Width = 300 };
-            timerPrecision.Items.AddRange(new object[] { "精确到分钟", "速通计时（毫秒）" });
-            timerPrecision.SelectedIndex = draft.timerPrecision == "millisecond" ? 1 : 0;
-            page.Controls.Add(backupBeforeEnd);
-            page.Controls.Add(timerEnabled);
-            page.Controls.Add(Row("计时器显示精度", timerPrecision, 320));
-            page.Controls.Add(Label("暂停、切换窗口、失去焦点或退出学习页面时不计时；重新进入同一模块后继续累计。统计看板统一显示到分钟。", 1000));
-            page.Controls.Add(Button("保存设置", delegate { SaveSettings(); }));
+            page.Controls.Add(Row("保留撤销步数（最多 5 步）", undoLimit, 320));
         }
 
         private void BuildPronunciationTab(TabControl tabs)
         {
             FlowLayoutPanel page = Page(tabs, "单词朗读");
-            page.Controls.Add(Label("使用本机英语语音离线朗读；展示阶段可自动朗读，听写题只播放语音、不显示英文。", 1000));
+            page.Controls.Add(Label("使用 Windows 英语语音离线朗读。听写时只播放语音。", 720));
             speechEnabled = Check("启用单词朗读", pronunciationDraft.enabled);
             speechAutomatic = Check("展示新单词时自动朗读一次", pronunciationDraft.automatic);
             page.Controls.Add(speechEnabled);
             page.Controls.Add(speechAutomatic);
             speechVoice = new DarkComboBox { Width = 390 };
-            speechVoice.Items.Add("自动选择英语语音");
-            foreach (string name in WordPronouncer.GetEnglishVoices()) speechVoice.Items.Add(name);
-            int selected = pronunciationDraft.voice == null ? -1
-                : speechVoice.Items.IndexOf(pronunciationDraft.voice);
-            speechVoice.SelectedIndex = selected < 1 ? 0 : selected;
             page.Controls.Add(Row("朗读音色", speechVoice, 420));
-            if (speechVoice.Items.Count == 1)
-                page.Controls.Add(Label("当前电脑没有可用的英语语音。安装系统英语语音后，此功能会自动可用。", 1000));
+            voiceHint = Label("这台电脑没有可用的英语语音。安装 Windows 英语语音后可离线使用。", 720);
+            voiceHint.Visible = false;
+            page.Controls.Add(voiceHint);
             speechRate = Number(pronunciationDraft.rate, -10, 10);
             page.Controls.Add(Row("语速（-10 最慢，10 最快）", speechRate, 420));
             speechVolume = new TrackBar { Minimum = 0, Maximum = 100,
                 Value = Math.Min(100, Math.Max(0, pronunciationDraft.volume)),
-                Width = 350, Height = 38, AutoSize = false, TickStyle = TickStyle.None,
+                Width = 350, AutoSize = false, Height = 38, TickStyle = TickStyle.None,
                 SmallChange = 1, LargeChange = 10, BackColor = Theme.Background };
             speechVolumeValue = new Label { Width = 70, Height = 38,
                 TextAlign = ContentAlignment.MiddleLeft, BackColor = Theme.Background,
@@ -705,17 +776,38 @@ namespace EnglishDictationTool
             Action updateVolume = delegate { speechVolumeValue.Text = speechVolume.Value + "%"; };
             speechVolume.ValueChanged += delegate { updateVolume(); };
             updateVolume();
-            page.Controls.Add(Row("学习音频总音量（朗读与后续提示音共用）", volumeControl, 420));
-            speechReplayKey = Shortcut(pronunciationDraft.replayKey, false);
-            page.Controls.Add(Row("展示阶段重播快捷键", speechReplayKey, 420));
-            page.Controls.Add(Label("默认 Ctrl+R；也可点击学习窗口中的“重播单词”。回看已学单词时可手动重播。", 1000));
+            page.Controls.Add(Row("朗读音量", volumeControl, 420));
+            page.Controls.Add(Label("可在“快捷键”中更改重播按键。", 720));
             page.Controls.Add(Button("试听 example", delegate { PreviewPronunciation(); }));
-            page.Controls.Add(Button("保存设置", delegate { SaveSettings(); }));
+        }
+
+        private void LoadVoices()
+        {
+            speechVoice.Items.Add("自动选择英语语音");
+            foreach (string name in WordPronouncer.GetEnglishVoices()) speechVoice.Items.Add(name);
+            voiceHint.Visible = speechVoice.Items.Count == 1;
+            int selected = string.IsNullOrWhiteSpace(pronunciationDraft.voice)
+                ? 0 : speechVoice.Items.IndexOf(pronunciationDraft.voice);
+            if (selected < 0)
+            {
+                selected = speechVoice.Items.Add(pronunciationDraft.voice);
+                voiceHint.Text = "之前选择的音色尚未安装，朗读时会尝试使用其他英语语音。";
+                voiceHint.Visible = true;
+            }
+            speechVoice.SelectedIndex = selected;
+            voicesLoaded = true;
         }
 
         private void BuildUpdateTab(TabControl tabs)
         {
             FlowLayoutPanel page = Page(tabs, "程序更新");
+            if (UpdateService.IsolatedPreview)
+            {
+                page.Controls.Add(Label("当前为 " + UpdateService.DisplayVersion, 1050));
+                page.Controls.Add(Label("体验版只使用本文件夹中的学习记录，进度与备份独立保存。正式版的学习记录不会同步改变。", 1050));
+                page.Controls.Add(Label("体验期间已暂停联网检查和自动更新，保留原来的更新选项。", 1050));
+                return;
+            }
             page.Controls.Add(Label("程序从项目 GitHub Releases 获取稳定版本。自动安装前必须同时找到升级包 ZIP 和 SHA256SUMS.txt，并通过校验。", 1050));
             page.Controls.Add(Label("安装前会创建完整手动备份；更新只替换程序文件，不会覆盖 data、学习进度、单词本、外观、导入词书、备份或用户设置。", 1050));
             updateOnStartup = Check("每次启动程序时自动检查更新（网络失败时不打扰）",
@@ -727,15 +819,14 @@ namespace EnglishDictationTool
             });
             check.Width = 220; check.Height = 48;
             page.Controls.Add(check);
-            page.Controls.Add(Button("保存设置", delegate { SaveSettings(); }));
         }
 
         private void CollectPronunciation()
         {
             pronunciationDraft.enabled = speechEnabled.Checked;
             pronunciationDraft.automatic = speechAutomatic.Checked;
-            pronunciationDraft.voice = speechVoice.SelectedIndex <= 0 ? string.Empty
-                : speechVoice.SelectedItem.ToString();
+            if (voicesLoaded) pronunciationDraft.voice = speechVoice.SelectedIndex <= 0
+                ? string.Empty : speechVoice.SelectedItem.ToString();
             pronunciationDraft.rate = (int)speechRate.Value;
             pronunciationDraft.volume = (int)speechVolume.Value;
             pronunciationDraft.replayKey = (int)speechReplayKey.Tag;
@@ -751,140 +842,193 @@ namespace EnglishDictationTool
                 MessageBox.Show(this, error ?? "请先启用单词朗读。", "朗读试听");
         }
 
-        private void SaveSettings()
+        private bool SaveSettings()
         {
+            if (PreviewOnly) return false;
             try
             {
-                int previewValue = (int)previewKey.Tag;
-                int exampleValue = (int)exampleHintKey.Tag;
-                int previousPageValue = (int)previousPageKey.Tag;
-                int nextPageValue = (int)nextPageKey.Tag;
-                int favoriteValue = (int)favoriteKey.Tag;
-                int masteryValue = (int)masteryKey.Tag;
-                int undoValue = (int)undoKey.Tag;
-                int backupValue = (int)backupKey.Tag;
-                int pauseValue = (int)pauseKey.Tag;
-                int speechValue = (int)speechReplayKey.Tag;
-                int[] exclusiveKeys = { previousPageValue, nextPageValue, favoriteValue, masteryValue,
-                    undoValue, backupValue, pauseValue, speechValue };
-                if (StudySettings.UsesAnswerCharacter(pauseValue) || StudySettings.UsesAnswerCharacter(exampleValue)
-                    || pauseValue == (int)Keys.Enter)
-                    throw new InvalidOperationException("暂停和例句提示不能占用输入用的字母、数字、标点或空格。建议使用 Esc 暂停、Enter 提示。");
-                if (exclusiveKeys.Distinct().Count() != exclusiveKeys.Length
-                    || exclusiveKeys.Contains(previewValue) || exclusiveKeys.Contains(exampleValue))
-                    throw new InvalidOperationException("快捷键有冲突，请为不同操作设置不同的按键。");
-                int[] intervals = days.Text.Split(new[] { ',', '，', ';', '；' },
-                    StringSplitOptions.RemoveEmptyEntries).Select(x => int.Parse(x.Trim())).ToArray();
-                if (intervals.Length == 0 || intervals.Any(x => x < 0 || x > 3650))
-                    throw new InvalidOperationException("复习间隔天数需为 0 到 3650 的整数。");
-                draft.dailyWordGoal = (int)dailyGoal.Value;
-                draft.reduceMotion = reduceMotion.Checked;
-                draft.newCount = (int)a.Value; draft.listCount = (int)b.Value;
-                draft.problemCount = (int)c.Value;
-                draft.randomExtraction = random.Checked; draft.allowOverlap = overlap.Checked;
-                draft.carryOverCountsInNewCount = carryCount.Checked;
-                draft.carryOverPreview = carryPreview.Checked;
-                draft.newExample = newExample.Checked; draft.newDictation = newDictation.Checked;
-                draft.newSpelling = newSpelling.Checked;
-                draft.listExample = listExample.Checked; draft.listDictation = listDictation.Checked;
-                draft.listSpelling = listSpelling.Checked;
-                draft.problemExample = problemExample.Checked;
-                draft.problemDictation = problemDictation.Checked;
-                draft.problemSpelling = problemSpelling.Checked;
-                draft.problemFreeExample = problemFreeExample.Checked;
-                draft.problemFreeDictation = problemFreeDictation.Checked;
-                draft.problemFreeSpelling = problemFreeSpelling.Checked;
-                draft.problemFreeShowFirstLetter = problemFreeShowFirstLetter.Checked;
-                draft.problemFreeRetryOnWrong = problemFreeRetryOnWrong.Checked;
-                draft.freeExample = freeExample.Checked; draft.freeDictation = freeDictation.Checked;
-                draft.freeSpelling = freeSpelling.Checked;
-                draft.newQuestionOrder = QuestionOrderValue(newQuestionOrder);
-                draft.listQuestionOrder = QuestionOrderValue(listQuestionOrder);
-                draft.problemQuestionOrder = QuestionOrderValue(problemQuestionOrder);
-                draft.freeQuestionOrder = QuestionOrderValue(freeQuestionOrder);
-                draft.newTaskOrder = TaskOrderValues(newTaskOrder);
-                draft.listTaskOrder = TaskOrderValues(listTaskOrder);
-                draft.problemTaskOrder = TaskOrderValues(problemTaskOrder);
-                draft.freeTaskOrder = TaskOrderValues(freeTaskOrder);
-                draft.problemFreeTaskOrder = TaskOrderValues(problemFreeTaskOrder);
-                draft.exampleFirstLetterHints = exampleFirstLetter.Checked;
-                draft.dictationMeaningHint = dictationMeaningHint.Checked;
-                draft.exampleCorrectTarget = (int)exampleTarget.Value;
-                draft.dictationCorrectTarget = (int)dictationTarget.Value;
-                draft.spellingCorrectTarget = (int)spellingTarget.Value;
-                draft.strictPhrases = !relaxedPhrases.Checked;
-                draft.fuzzyAnswers = fuzzy.Checked; draft.reviewDays = intervals;
-                draft.reviewDueOnly = dueOnly.Checked;
-                draft.previewKey = previewValue; draft.exampleHintKey = exampleValue;
-                draft.previousPageKey = previousPageValue;
-                draft.nextPageKey = nextPageValue;
-                draft.favoriteKey = favoriteValue;
-                draft.undoKey = undoValue; draft.manualBackupKey = backupValue;
-                draft.pauseKey = pauseValue;
-                draft.undoLimit = (int)undoLimit.Value;
-                draft.autoBackupMinutes = (int)backupMinutes.Value;
-                draft.autoBackupKeep = (int)backupKeep.Value;
-                draft.backupBeforeManualEnd = backupBeforeEnd.Checked;
-                draft.timerEnabled = timerEnabled.Checked;
-                draft.timerPrecision = timerPrecision.SelectedIndex == 1 ? "millisecond" : "minute";
-                draft.checkUpdatesOnStartup = updateOnStartup.Checked;
-                draft.defaultBookCounts = quotas.ToDictionary(x => x.Key, x => (int)x.Value.Value);
-                if (collectFreeSettings != null)
-                    collectFreeSettings(draft, tabs.SelectedTab != null
-                        && tabs.SelectedTab.Text == "自由练习");
-                store.UpdateSettings(draft);
-                notebooks.MasteryShortcut = (Keys)masteryValue;
-                notebooks.ReviewFirstLetter = reviewFirstLetter.Checked;
-                if (draft.spellingCorrectTarget > 0) notebooks.ReviewCorrectTarget = draft.spellingCorrectTarget;
-                CollectPronunciation();
-                pronunciation.Save(pronunciationDraft);
-                MessageBox.Show(this, "设置已保存。", "每日学习");
+                PersistSettings();
+                DialogResult = DialogResult.OK;
+                Close();
+                return true;
             }
             catch (Exception error)
             {
                 MessageBox.Show(this, error.Message, "设置未保存");
+                return false;
             }
+        }
+
+        private void PersistSettings()
+        {
+            int previewValue = (int)previewKey.Tag;
+            int exampleValue = (int)exampleHintKey.Tag;
+            int previousPageValue = (int)previousPageKey.Tag;
+            int nextPageValue = (int)nextPageKey.Tag;
+            int favoriteValue = (int)favoriteKey.Tag;
+            int masteryValue = (int)masteryKey.Tag;
+            int undoValue = (int)undoKey.Tag;
+            int backupValue = (int)backupKey.Tag;
+            int pauseValue = (int)pauseKey.Tag;
+            int speechValue = (int)speechReplayKey.Tag;
+            int[] exclusiveKeys = { previousPageValue, nextPageValue, favoriteValue, masteryValue,
+                undoValue, backupValue, pauseValue, speechValue };
+            if (StudySettings.UsesAnswerCharacter(pauseValue) || StudySettings.UsesAnswerCharacter(exampleValue)
+                || pauseValue == (int)Keys.Enter)
+            {
+                SelectTab("快捷键");
+                throw new InvalidOperationException("暂停和例句提示不能占用输入用的字母、数字、标点或空格。建议使用 Esc 暂停、Enter 提示。");
+            }
+            if (exclusiveKeys.Distinct().Count() != exclusiveKeys.Length
+                || exclusiveKeys.Contains(previewValue) || exclusiveKeys.Contains(exampleValue))
+            {
+                SelectTab("快捷键");
+                throw new InvalidOperationException("快捷键有冲突，请为不同操作设置不同的按键。");
+            }
+            string[] parts = days.Text.Split(new[] { ',', '，', ';', '；' }, StringSplitOptions.RemoveEmptyEntries);
+            int[] intervals = new int[parts.Length];
+            for (int i = 0; i < parts.Length; ++i)
+                if (!int.TryParse(parts[i].Trim(), out intervals[i])) intervals[i] = -1;
+            if (intervals.Length == 0 || intervals.Any(x => x < 0 || x > 3650))
+            {
+                SelectTab("答题与归档");
+                archiveFold.Expand(true);
+                days.Focus();
+                throw new InvalidOperationException("请输入 0 到 3650 之间的整数，多项用逗号分隔。");
+            }
+            draft.dailyWordGoal = (int)dailyGoal.Value;
+            draft.reduceMotion = reduceMotion.Checked;
+            draft.uiPalette = palette.Value;
+            draft.hideWallpapers = !showWallpapers.Checked;
+            draft.newCount = (int)a.Value; draft.listCount = (int)b.Value;
+            draft.problemCount = (int)c.Value;
+            draft.randomExtraction = random.Checked; draft.allowOverlap = overlap.Checked;
+            draft.carryOverCountsInNewCount = carryCount.Checked;
+            draft.carryOverPreview = carryPreview.Checked;
+            draft.newExample = newExample.Checked; draft.newDictation = newDictation.Checked;
+            draft.newSpelling = newSpelling.Checked;
+            draft.listExample = listExample.Checked; draft.listDictation = listDictation.Checked;
+            draft.listSpelling = listSpelling.Checked;
+            draft.problemExample = problemExample.Checked;
+            draft.problemDictation = problemDictation.Checked;
+            draft.problemSpelling = problemSpelling.Checked;
+            draft.problemFreeExample = problemFreeExample.Checked;
+            draft.problemFreeDictation = problemFreeDictation.Checked;
+            draft.problemFreeSpelling = problemFreeSpelling.Checked;
+            draft.problemFreeShowFirstLetter = problemFreeShowFirstLetter.Checked;
+            draft.problemFreeRetryOnWrong = problemFreeRetryOnWrong.Checked;
+            if (freeQuestionOrder != null)
+            {
+                draft.freeExample = freeExample.Checked;
+                draft.freeDictation = freeDictation.Checked;
+                draft.freeSpelling = freeSpelling.Checked;
+                draft.freeQuestionOrder = QuestionOrderValue(freeQuestionOrder);
+            }
+            draft.newQuestionOrder = QuestionOrderValue(newQuestionOrder);
+            draft.listQuestionOrder = QuestionOrderValue(listQuestionOrder);
+            draft.problemQuestionOrder = QuestionOrderValue(problemQuestionOrder);
+            draft.newTaskOrder = TaskOrderValues(newTaskOrder);
+            draft.listTaskOrder = TaskOrderValues(listTaskOrder);
+            draft.problemTaskOrder = TaskOrderValues(problemTaskOrder);
+            draft.freeTaskOrder = TaskOrderValues(freeTaskOrder);
+            draft.problemFreeTaskOrder = TaskOrderValues(problemFreeTaskOrder);
+            draft.exampleFirstLetterHints = exampleFirstLetter.Checked;
+            draft.dictationMeaningHint = dictationMeaningHint.Checked;
+            draft.exampleCorrectTarget = (int)exampleTarget.Value;
+            draft.dictationCorrectTarget = (int)dictationTarget.Value;
+            draft.spellingCorrectTarget = (int)spellingTarget.Value;
+            draft.strictPhrases = !relaxedPhrases.Checked;
+            draft.fuzzyAnswers = fuzzy.Checked; draft.reviewDays = intervals;
+            draft.reviewDueOnly = dueOnly.Checked;
+            draft.previewKey = previewValue; draft.exampleHintKey = exampleValue;
+            draft.previousPageKey = previousPageValue;
+            draft.nextPageKey = nextPageValue;
+            draft.favoriteKey = favoriteValue;
+            draft.undoKey = undoValue; draft.manualBackupKey = backupValue;
+            draft.pauseKey = pauseValue;
+            draft.undoLimit = (int)undoLimit.Value;
+            draft.autoBackupMinutes = (int)backupMinutes.Value;
+            draft.autoBackupKeep = (int)backupKeep.Value;
+            draft.backupBeforeManualEnd = backupBeforeEnd.Checked;
+            draft.timerEnabled = timerEnabled.Checked;
+            draft.timerPrecision = timerPrecision.SelectedIndex == 1 ? "millisecond" : "minute";
+            if (updateOnStartup != null) draft.checkUpdatesOnStartup = updateOnStartup.Checked;
+            draft.defaultBookCounts = quotas.ToDictionary(x => x.Key, x => (int)x.Value.Value);
+            if (collectFreeSettings != null) collectFreeSettings(draft, true);
+            if (!draft.freeExample && !draft.freeDictation && !draft.freeSpelling && freePracticePanel != null)
+            {
+                SelectTab("自由练习");
+                throw new InvalidOperationException("请为自由练习至少选择一种题型。");
+            }
+            if ((!draft.newExample && !draft.newDictation && !draft.newSpelling)
+                || (!draft.listExample && !draft.listDictation && !draft.listSpelling)
+                || (!draft.problemExample && !draft.problemDictation && !draft.problemSpelling)
+                || (!draft.problemFreeExample && !draft.problemFreeDictation && !draft.problemFreeSpelling)
+                || (!draft.freeExample && !draft.freeDictation && !draft.freeSpelling))
+            {
+                SelectTab("答题与归档");
+                typeFold.Expand(true);
+                throw new InvalidOperationException("请为每个学习模式至少选择一种题型。");
+            }
+            CollectPronunciation();
+            var copy = new JavaScriptSerializer();
+            int previousSpellingTarget = store.Settings.spellingCorrectTarget;
+            var next = copy.Deserialize<StudySettings>(copy.Serialize(draft));
+            store.SaveTogether(delegate
+            {
+                store.UpdateSettings(next);
+                notebooks.MasteryShortcut = (Keys)masteryValue;
+                notebooks.ReviewFirstLetter = reviewFirstLetter.Checked;
+                if (draft.spellingCorrectTarget > 0 && draft.spellingCorrectTarget != previousSpellingTarget)
+                    notebooks.ReviewCorrectTarget = draft.spellingCorrectTarget;
+                if (copy.Serialize(pronunciationDraft) != copy.Serialize(pronunciation.Settings))
+                    pronunciation.Save(copy.Deserialize<PronunciationSettings>(copy.Serialize(pronunciationDraft)));
+            });
         }
 
         private void BuildCalendarTab(TabControl tabs)
         {
             FlowLayoutPanel page = Page(tabs, "学习统计");
-            page.Controls.Add(Label("统计看板已升级为独立大窗口，包含今日、近 7 天、近 30 天和累计数据，以及正确率、首次正确率、复现次数、有效学习时长和趋势。", 1050));
-            page.Controls.Add(Label("大日历仍按凌晨 4:01 划分学习日；选择日期可查看三类学习数量，双击列表可直接打开对应记录。", 1050));
+            page.Controls.Add(Label("查看今天、近 7 天和近 30 天的正确率与学习时长。", 720));
+            page.Controls.Add(Label("在日历中选择一天，双击学习列表即可回看当时的记录。", 720));
             Button open = Button("打开学习统计", delegate
             {
-                if (RequestGuideAction("statistics")) return;
-                using (StatisticsForm form = new StatisticsForm(store, practice, appearance))
+                using (StatisticsForm form = new StatisticsForm(store, new PracticeStore(store.ProjectRoot), appearance))
                     form.ShowDialog(this);
             });
             open.Width = 240; open.Height = 50;
             page.Controls.Add(open);
-            RegisterGuideTarget("statistics", "学习统计", open);
         }
 
         private void BuildAppearanceTab(TabControl tabs)
         {
             FlowLayoutPanel page = Page(tabs, "外观");
-            page.Controls.Add(Label("单词、例句、释义及三种反馈可分别设字体、字号和颜色。", 850));
-            page.Controls.Add(Label("主界面、四类练习和日历的背景各自独立，可选纯色或导入图片。", 850));
+            page.Controls.Add(Label("选择配色预览，保存后应用到整个界面。", 720));
+            palette = new PalettePicker(draft.uiPalette);
+            page.Controls.Add(palette);
+            showWallpapers = Check("显示壁纸和视频背景（关闭后保留原文件）", !draft.hideWallpapers);
+            page.Controls.Add(showWallpapers);
             Button openAppearance = Button("打开外观编辑器", delegate
             {
-                if (RequestGuideAction("appearance")) return;
                 using (AppearanceSettingsForm form = new AppearanceSettingsForm(appearance))
                     form.ShowDialog(this);
             });
             page.Controls.Add(openAppearance);
-            RegisterGuideTarget("appearance", "外观", openAppearance);
         }
 
         private void BuildBackupTab(TabControl tabs)
         {
             FlowLayoutPanel page = Page(tabs, "备份");
-            page.Controls.Add(Label("手动备份独立存放、无数量限制；恢复前会再保存一份当前完整数据。", 800));
-            backupList = new ModernListView { Width = 1100, Height = 430, View = View.Details,
+            backupMinutes = Number(draft.autoBackupMinutes, 1, 1440);
+            backupKeep = Number(draft.autoBackupKeep, 1, 100);
+            backupBeforeEnd = Check("手动结束列表前额外保存一份手动备份", draft.backupBeforeManualEnd);
+            new SettingsFold(page, "自动备份", false, Row("备份间隔（分钟）", backupMinutes, 320),
+                Row("最多保留份数", backupKeep, 320), backupBeforeEnd);
+            page.Controls.Add(Label("手动备份独立保存。恢复前会再备份当前记录。", 710));
+            backupList = new ModernListView { Width = 740, Height = 296, View = View.Details,
                 FullRowSelect = true, MultiSelect = false, BackColor = ModernUI.Card,
                 ForeColor = Theme.Text, ShowItemToolTips = true };
-            backupList.Columns.Add("类型", 100); backupList.Columns.Add("创建时间", 230);
+            backupList.Columns.Add("类型", 90); backupList.Columns.Add("创建时间", 213);
             backupList.Columns.Add("文件数", 95); backupList.Columns.Add("备份编号", 300);
             backupList.SelectedIndexChanged += delegate
             {
@@ -897,19 +1041,16 @@ namespace EnglishDictationTool
                 ReadOnly = true, WordWrap = true, ScrollBars = ScrollBars.Vertical,
                 Text = "选择一份备份以查看完整目录。" };
             page.Controls.Add(backupPath);
-            FlowLayoutPanel actions = new FlowLayoutPanel { Width = 1100, Height = 58,
-                BackColor = Theme.Background, WrapContents = false };
-            actions.Controls.Add(Button("立即手动备份", delegate { CreateManualBackup(); }));
-            actions.Controls.Add(Button("刷新列表", delegate { RefreshBackups(); }));
-            actions.Controls.Add(Button("恢复所选备份", delegate { RestoreSelected(); }));
-            actions.Controls.Add(Button("清理所选手动备份", delegate { DeleteSelected(); }));
-            page.Controls.Add(actions);
-            RefreshBackups();
+            page.Controls.Add(Buttons(Button("立即备份", delegate { CreateManualBackup(); }),
+                Button("刷新列表", delegate { RefreshBackups(); }),
+                Button("恢复所选", delegate { RestoreSelected(); }),
+                Button("删除手动备份", delegate { DeleteSelected(); })));
         }
 
         private void RefreshBackups()
         {
             backupList.Items.Clear();
+            backupPath.Text = "选择一份备份以查看完整目录。";
             foreach (BackupInfo info in backups.List("manual").Concat(backups.List("auto"))
                 .OrderByDescending(x => x.createdAt))
             {
@@ -937,8 +1078,9 @@ namespace EnglishDictationTool
         {
             try
             {
-                var main = Owner as MainForm;
-                if (main != null) main.SaveForBackup();
+                Form owner = Owner;
+                while (owner != null && !(owner is MainForm)) owner = owner.Owner;
+                if (owner != null) ((MainForm)owner).SaveForBackup();
                 BackupInfo info = backups.Create(true, store.Settings.autoBackupKeep);
                 RefreshBackups();
                 MessageBox.Show(this, "手动备份已完成：\n" + info.path, "备份成功");
@@ -1049,6 +1191,7 @@ namespace EnglishDictationTool
         private static Button Button(string text, EventHandler click)
         {
             Button button = new ModernButton { Text = text, Width = 200, Height = 44 };
+            ((ModernButton)button).AllowKeyboard();
             button.Click += click;
             return button;
         }

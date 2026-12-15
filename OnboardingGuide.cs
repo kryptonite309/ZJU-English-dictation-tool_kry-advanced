@@ -3,9 +3,11 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using WpfInput = System.Windows.Input;
 
 namespace EnglishDictationTool
 {
@@ -16,745 +18,396 @@ namespace EnglishDictationTool
         public bool skipped { get; set; }
         public int step { get; set; }
         public int revision { get; set; }
+        public int? quickStep { get; set; }
+        internal int oldStep;
     }
 
     internal sealed class OnboardingProgressStore
     {
         private readonly string path;
+        // Revision 2 used 21 screens. Keep its progress index valid on downgrade,
+        // and preserve the exact original index until the reader moves on.
+        private static readonly int[] OldStarts = { 0, 1, 4, 8, 13 };
 
         public OnboardingProgressStore(string projectRoot)
         {
             path = Path.Combine(projectRoot, "onboarding_state.json");
         }
 
+        private static int NewIndex(int old)
+        {
+            for (int i = OldStarts.Length - 1; i > 0; --i)
+                if (old >= OldStarts[i]) return i;
+            return 0;
+        }
+
         public OnboardingProgress Load()
         {
+            if (!File.Exists(path)) return new OnboardingProgress();
             try
             {
-                if (File.Exists(path))
+                var saved = new JavaScriptSerializer().Deserialize<OnboardingProgress>(
+                    File.ReadAllText(path, new UTF8Encoding(false, true)));
+                if (saved != null && saved.version == "1.3.5" && saved.revision == 2)
                 {
-                    OnboardingProgress loaded = new JavaScriptSerializer()
-                        .Deserialize<OnboardingProgress>(File.ReadAllText(path, Encoding.UTF8));
-                    if (loaded != null && string.Equals(loaded.version, "1.3.5",
-                        StringComparison.Ordinal) && loaded.revision == 2)
-                    {
-                        loaded.step = Math.Max(0, Math.Min(OnboardingController.StepCount - 1,
-                            loaded.step));
-                        return loaded;
-                    }
+                    saved.oldStep = Math.Max(0, Math.Min(20, saved.step));
+                    saved.step = saved.quickStep.HasValue && saved.quickStep.Value >= 0
+                        && saved.quickStep.Value < OldStarts.Length ? saved.quickStep.Value : NewIndex(saved.oldStep);
+                    saved.completed |= saved.skipped;
+                    return saved;
                 }
+                if (saved != null && saved.version == "1.3.5" && saved.revision < 2)
+                    return new OnboardingProgress();
             }
-            catch { }
-            return new OnboardingProgress { version = "1.3.5", revision = 2, step = 0 };
+            catch (Exception) { }
+            // Avoid replacing an unreadable or newer record. Replay is still available.
+            return new OnboardingProgress { completed = true };
         }
 
         public void Save(OnboardingProgress progress)
         {
-            progress.version = "1.3.5";
-            progress.revision = 2;
-            ProgressFiles.AtomicWrite(path, new JavaScriptSerializer().Serialize(progress));
+            int index = Math.Max(0, Math.Min(OldStarts.Length - 1, progress.step));
+            int legacy = progress.completed ? 20 :
+                NewIndex(progress.oldStep) == index ? progress.oldStep : OldStarts[index];
+            ProgressFiles.AtomicWrite(path, new JavaScriptSerializer().Serialize(new {
+                version = "1.3.5", revision = 2, progress.completed, progress.skipped,
+                step = legacy, quickStep = index
+            }));
         }
     }
 
     internal sealed class OnboardingStep
     {
         public int Chapter;
-        public string Surface;
-        public string Target;
-        public string RequiredAction;
-        public string Title;
-        public string Path;
-        public string Description;
+        public string Target, Path, Title, Description;
     }
 
-    internal sealed class OnboardingController : IDisposable
+    // Only the tutorial position leaves this window. The sample answers, hints,
+    // pause and star never reference the active quiz, notebook or practice store.
+    internal sealed class GuidePractice
     {
+        public const string Phrase = "dive into / in";
+        internal readonly ExampleQuestion Question = ExampleCloze.First(new WordEntry {
+            english = "apple", chinese = "苹果", examples = "I picked two [[apples]] today."
+        });
+        internal int Preview, Reveal;
+        internal bool Favorite, Paused, ExampleDone, PhraseDone, WrongExample, WrongPhrase;
+        internal string ExampleText = "", PhraseText = "";
+        internal string Mode;
+        internal int Solved { get { return (ExampleDone ? 1 : 0) + (PhraseDone ? 1 : 0); } }
+
+        internal bool CheckExample(string input)
+        {
+            return Question.answers.Contains(StudyStore.NormalizeAnswer(input));
+        }
+
+        internal bool CheckPhrase(string input, bool strict)
+        {
+            if (StudyStore.NormalizeAnswer(input) == Phrase) return true;
+            return !strict && PhraseAnswers.Matches(input, PhraseAnswers.Expand(Phrase));
+        }
+    }
+
+    internal sealed class OnboardingController : IDisposable, IMessageFilter
+    {
+        public const int StepCount = 5;
+        public const int ChapterCount = 3;
         private readonly Form main;
         private readonly HomeDashboardHost dashboard;
-        private readonly Func<Keys> masteryShortcut;
         private readonly Func<StudySettingsForm> settingsFactory;
-        private readonly Func<AppearanceSettingsForm> appearanceFactory;
-        private readonly Func<Form> acceptedAnswersFactory;
-        private readonly Func<Form> notebookManagerFactory;
-        private readonly Func<Form> statisticsFactory;
-        private readonly Action refreshApplication;
+        private readonly Func<StudySettings> readSettings;
         private readonly OnboardingProgressStore store;
-        private readonly OnboardingStep[] steps;
+        private readonly OnboardingStep[] steps = CreateSteps();
+        private StudySettingsForm settings;
         private OnboardingProgress progress;
         private SpotlightPresentation presentation;
-        private StudySettingsForm settings;
-        private AppearanceSettingsForm appearance;
-        private Form utility;
-        private string utilityKind;
-        private bool replay;
-        private bool active;
-        private bool closingInternally;
-        private bool wheelCompleted;
-        private System.Windows.Forms.Timer delayedShow;
-
-        public const int StepCount = 21;
-        public const int ChapterCount = 9;
-        public bool Active { get { return active; } }
+        private GuidePractice demo;
+        private bool replay, closing, pending;
+        public bool Active { get; private set; }
 
         public OnboardingController(Form mainForm, HomeDashboardHost homeDashboard,
-            string projectRoot, Func<Keys> masteryKey,
-            Func<StudySettingsForm> createSettings,
-            Func<AppearanceSettingsForm> createAppearance,
-            Func<Form> createAcceptedAnswers,
-            Func<Form> createNotebookManager,
-            Func<Form> createStatistics,
-            Action refresh)
+            string projectRoot, Func<StudySettingsForm> createSettings, Func<StudySettings> readSettings)
         {
             main = mainForm;
             dashboard = homeDashboard;
-            masteryShortcut = masteryKey;
             settingsFactory = createSettings;
-            appearanceFactory = createAppearance;
-            acceptedAnswersFactory = createAcceptedAnswers;
-            notebookManagerFactory = createNotebookManager;
-            statisticsFactory = createStatistics;
-            refreshApplication = refresh;
+            this.readSettings = readSettings ?? StudySettings.Defaults;
             store = new OnboardingProgressStore(projectRoot);
-            steps = CreateSteps();
-            dashboard.WheelUsed += OnWheelUsed;
         }
+
+        internal static OnboardingStep[] StepsForTests() { return CreateSteps(); }
 
         private static OnboardingStep[] CreateSteps()
         {
-            return new[]
-            {
-                new OnboardingStep {
-                    Chapter = 1, Surface = "home", RequiredAction = "wheel",
-                    Target = "mode_wheel", Title = "亲手用滚轮切换学习模式",
-                    Path = "主界面  学习模式滚轮",
-                    Description = "把鼠标移到高亮的模式滚轮上并滚动一次。这里可以切换新学、历史列表复习、错题与易错词复习和自由练习。" },
-                new OnboardingStep {
-                    Chapter = 2, Surface = "home", RequiredAction = "open_settings",
-                    Target = "settings", Title = "从主界面进入设置",
-                    Path = "主界面右上角  设置",
-                    Description = "请亲自点击高亮的“设置”按钮。后续功能都会从真实设置界面逐步寻找。" },
-                new OnboardingStep {
-                    Chapter = 2, Surface = "settings", RequiredAction = "settings_tab:每日计划",
-                    Target = "tab:每日计划", Title = "找到每日计划",
-                    Path = "设置  每日计划",
-                    Description = "请点击高亮的“每日计划”标签页。以后调整每天学习和复习数量时，就从这里进入。" },
-                new OnboardingStep {
-                    Chapter = 2, Surface = "settings",
-                    Target = "daily_plan", Title = "安排每日学习计划",
-                    Path = "设置 > 每日计划",
-                    Description = "这里设置每日新学词数、历史列表复习数量、错题复习数量、抽取顺序和各词书配额。你现在看到的就是正式设置区域。" },
-                new OnboardingStep {
-                    Chapter = 3, Surface = "settings", RequiredAction = "settings_tab:答题与归档",
-                    Target = "tab:答题与归档", Title = "找到题型设置",
-                    Path = "设置  答题与归档",
-                    Description = "请点击“答题与归档”标签页。题型、顺序、答案判定与单词归属都集中在这里。" },
-                new OnboardingStep {
-                    Chapter = 3, Surface = "settings",
-                    Target = "question_types", Title = "组合题型并调整顺序",
-                    Path = "设置 > 答题与归档",
-                    Description = "例句填空、听写和普通拼写可以同时启用。下方顺序编辑器决定每个学习模块依次出现哪些题型。" },
-                new OnboardingStep {
-                    Chapter = 4, Surface = "settings", RequiredAction = "settings_action:accepted_answers",
-                    Target = "accepted_answers", Title = "打开自定义答案管理",
-                    Path = "设置 > 答题与归档 > 管理可接受答案",
-                    Description = "请点击高亮按钮，亲自打开正式的可接受答案管理界面。" },
-                new OnboardingStep {
-                    Chapter = 4, Surface = "utility", Target = "accepted_answers",
-                    Title = "为具体单词补充答案",
-                    Path = "设置 > 答题与归档 > 管理可接受答案",
-                    Description = "词组默认接受词库标注的完整变体。开启“额外接受手动答案”后，还能在这里添加其他写法。" },
-                new OnboardingStep {
-                    Chapter = 5, Surface = "settings", RequiredAction = "settings_tab:快捷键",
-                    Target = "tab:快捷键", Title = "找到快捷键设置",
-                    Path = "设置  快捷键",
-                    Description = "请点击“快捷键”标签页。所有学习操作的按键都可以从这里修改。" },
-                new OnboardingStep {
-                    Chapter = 5, Surface = "settings",
-                    Target = "study_controls", Title = "调整学习操作与快捷键",
-                    Path = "设置 > 快捷键",
-                    Description = "展示、提示、翻页、撤销、备份和暂停等操作都可改键。教程不会改动你当前的设置。" },
-                new OnboardingStep {
-                    Chapter = 6, Surface = "settings", RequiredAction = "settings_tab:答题与归档",
-                    Target = "tab:答题与归档", Title = "返回答题与归档",
-                    Path = "设置  答题与归档",
-                    Description = "请再次点击“答题与归档”，这次我们从中进入全部单词本管理。" },
-                new OnboardingStep {
-                    Chapter = 6, Surface = "settings", RequiredAction = "settings_action:notebooks",
-                    Target = "notebooks", Title = "打开全部单词本管理",
-                    Path = "设置 > 答题与归档 > 管理全部单词本",
-                    Description = "请点击高亮按钮，打开实际的单词本管理窗口。" },
-                new OnboardingStep {
-                    Chapter = 6, Surface = "utility", Target = "notebooks",
-                    Title = "查看并调整单词归属",
-                    Path = "设置 > 答题与归档 > 管理全部单词本",
-                    Description = "这里可访问未归档、错题、易错和已掌握等单词本，也能处理最近操作记录。单词只有手动执行“斩”才会进入已掌握。" },
-                new OnboardingStep {
-                    Chapter = 7, Surface = "settings", RequiredAction = "settings_tab:学习统计",
-                    Target = "tab:学习统计", Title = "找到学习统计",
-                    Path = "设置  学习统计",
-                    Description = "请点击“学习统计”标签页。统计看板和学习日历的入口就在这里。" },
-                new OnboardingStep {
-                    Chapter = 7, Surface = "settings", RequiredAction = "settings_action:statistics",
-                    Target = "statistics", Title = "打开统计看板与学习日历",
-                    Path = "设置 > 学习统计 > 打开学习统计",
-                    Description = "请点击高亮按钮，打开真实的统计窗口。" },
-                new OnboardingStep {
-                    Chapter = 7, Surface = "utility", Target = "statistics",
-                    Title = "查看统计看板与学习日历",
-                    Path = "设置 > 学习统计 > 打开学习统计",
-                    Description = "这里包含今日、近 7 天、近 30 天和累计数据。学习日历可按日期查看，并能跳转到对应学习列表。" },
-                new OnboardingStep {
-                    Chapter = 8, Surface = "settings", RequiredAction = "settings_tab:外观",
-                    Target = "tab:外观", Title = "找到外观设置",
-                    Path = "设置  外观",
-                    Description = "请点击“外观”标签页。字体、颜色、提示文字和各场景背景的入口都在这里。" },
-                new OnboardingStep {
-                    Chapter = 8, Surface = "settings", RequiredAction = "settings_action:appearance",
-                    Target = "appearance", Title = "进入正式外观编辑器",
-                    Path = "设置 > 外观 > 打开外观编辑器",
-                    Description = "请点击高亮按钮，亲自打开正式外观编辑器。" },
-                new OnboardingStep {
-                    Chapter = 8, Surface = "appearance", RequiredAction = "appearance_tab:背景设置",
-                    Target = "tab:背景设置", Title = "找到背景设置",
-                    Path = "外观编辑器  背景设置",
-                    Description = "请点击“背景设置”标签页。图片、视频、壁纸文件和面板透明度都在这个页面。" },
-                new OnboardingStep {
-                    Chapter = 8, Surface = "appearance", Target = "wallpaper_library",
-                    Title = "管理和复用壁纸文件",
-                    Path = "设置 > 外观 > 打开外观编辑器 > 背景设置",
-                    Description = "壁纸文件库支持同一图片或视频复用于多个场景，也可以查看用途并删除未使用素材。" },
-                new OnboardingStep {
-                    Chapter = 9, Surface = "appearance", Target = "panel_transparency",
-                    Title = "调节面板透明度并恢复默认",
-                    Path = "外观编辑器 > 背景设置",
-                    Description = "主界面面板透明度只改变大面积黑色面板，不会降低文字清晰度。底部按钮可以恢复本页或全部默认外观。" }
+            return new[] {
+                new OnboardingStep { Chapter = 1, Target = "mode_wheel", Path = "选择模式",
+                    Title = "今天想怎么练？",
+                    Description = "「新学」按计划抽词，先看后练。\n「自由练习」由你选择词书、单元和题型。" },
+                new OnboardingStep { Chapter = 2, Target = "example", Path = "新学  /  例句填空",
+                    Title = "先看单词，再放回句子",
+                    Description = "新学时先预习，再练习选好的题型。\n这次试试例句填空，留意句子里的词形。" },
+                new OnboardingStep { Chapter = 2, Target = "phrase", Path = "自由练习  /  普通拼写",
+                    Title = "试一下词组拼写",
+                    Description = "在设置中选词书和单元，再打开自由练习窗口。\n点「开始自由练习」后，就能按选好的题型练习。" },
+                new OnboardingStep { Chapter = 2, Target = "settings", Path = "常用操作",
+                    Title = "收藏这个词，也可以先暂停",
+                    Description = "点下方按钮，或试试右边的快捷键。\n正式练习暂停时，会自动保存当前题和草稿。" },
+                new OnboardingStep { Chapter = 3, Target = "tab:自由练习", Path = "设置  /  自由练习",
+                    Title = "准备好开始练习了",
+                    Description = "「自由练习」可选词书、单元和题型，此处仅供预览。\n点主页右上角的「设置」进行调整，改好后点「保存设置」。" }
             };
         }
 
-        internal static OnboardingStep[] StepsForTests()
-        {
-            return CreateSteps();
-        }
-
-        public bool ShouldStart()
-        {
-            return !store.Load().completed;
-        }
+        public bool ShouldStart() { return !store.Load().completed; }
 
         public void Begin(bool replayMode)
         {
-            if (active) return;
+            if (Active) return;
             replay = replayMode;
-            progress = store.Load();
-            if (replay)
-            {
-                progress = new OnboardingProgress { version = "1.3.5", revision = 2, step = 0 };
-            }
-
-            using (OnboardingWelcomeForm welcome = new OnboardingWelcomeForm(
-                replay, progress.step, steps.Length))
-            {
-                welcome.ShowDialog(main);
-                if (welcome.Choice == OnboardingWelcomeChoice.Cancel) return;
-                if (welcome.Choice == OnboardingWelcomeChoice.Skip)
-                {
-                    using (OnboardingSkipForm skip = new OnboardingSkipForm(
-                        masteryShortcut == null ? (Keys.Alt | Keys.J)
-                            : masteryShortcut(), replay))
-                    {
-                        skip.ShowDialog(main);
-                        if (skip.SkipSucceeded)
-                        {
-                            ShowSkipSuccess(main);
-                            if (!replay)
-                            {
-                                progress.completed = true;
-                                progress.skipped = true;
-                                progress.step = steps.Length - 1;
-                                store.Save(progress);
-                            }
-                            return;
-                        }
-                    }
-                }
-            }
-            active = true;
-            wheelCompleted = progress.step > 0;
+            progress = replay ? new OnboardingProgress() : store.Load();
+            if (progress.completed) return;
+            demo = new GuidePractice();
+            Active = true;
+            dashboard.ModeRequested += ModeChanged;
+            Application.AddMessageFilter(this);
             ShowStep();
+        }
+
+        private void ModeChanged(string key)
+        {
+            if (!Active || progress.step != 0) return;
+            demo.Mode = key;
+            if (presentation != null) presentation.Card.UpdateMode();
+        }
+
+        private void StepMode(int delta)
+        {
+            // Use the dashboard's actual keyboard handler so mode selection and
+            // reduced-motion settings behave exactly like the home screen.
+            var target = dashboard.Child;
+            if (target == null) return;
+            var source = System.Windows.PresentationSource.FromVisual(target);
+            if (source == null) return;
+            target.RaiseEvent(new WpfInput.KeyEventArgs(WpfInput.Keyboard.PrimaryDevice,
+                source, Environment.TickCount, delta < 0 ? WpfInput.Key.Up : WpfInput.Key.Down)
+                { RoutedEvent = WpfInput.Keyboard.KeyDownEvent });
+        }
+
+        public bool PreFilterMessage(ref Message m)
+        {
+            // Clicking through the highlight can leave the WPF dashboard or a
+            // settings control focused. Enter must never start a real session.
+            if (!Active || m.Msg != 0x100 || presentation == null || presentation.Card.ContainsFocus)
+                return false;
+            if (!main.ContainsFocus && (settings == null || !settings.ContainsFocus)) return false;
+            Keys key = (Keys)m.WParam.ToInt32() | Control.ModifierKeys;
+            if (key == Keys.Tab) presentation.Card.Activate();
+            else presentation.Card.HandleKey(key);
+            return true;
         }
 
         private void ShowStep()
         {
-            ClosePresentation();
-            if (!active) return;
-            if (!replay)
+            CloseCard();
+            if (!Active || main.IsDisposed) return;
+            var step = steps[progress.step];
+            Form owner = main;
+            Func<Rectangle> target = null;
+            if (step.Target == "tab:自由练习")
             {
-                progress.completed = false;
-                store.Save(progress);
-            }
-
-            OnboardingStep step = steps[progress.step];
-            Form owner;
-            Func<Rectangle> target;
-            if (string.Equals(step.Surface, "home", StringComparison.Ordinal))
-            {
-                CloseUtility();
-                CloseAppearance();
-                CloseSettings();
-                main.Show();
-                main.Activate();
-                owner = main;
-                target = delegate { return dashboard.GuideTargetScreen(step.Target); };
-            }
-            else if (string.Equals(step.Surface, "settings", StringComparison.Ordinal))
-            {
-                CloseUtility();
-                CloseAppearance();
-                EnsureSettings();
+                if (settings == null)
+                {
+                    settings = settingsFactory();
+                    settings.FormClosing += SettingsClosing;
+                    settings.SelectTab("自由练习");
+                    settings.Show(main);
+                }
                 owner = settings;
-                if (step.Target.StartsWith("tab:", StringComparison.Ordinal))
-                {
-                    string tab = step.Target.Substring(4);
-                    target = delegate { return settings.GuideTabScreen(tab); };
-                }
-                else
-                {
-                    settings.SelectGuideTarget(step.Target);
-                    target = delegate { return settings.GuideTargetScreen(step.Target); };
-                }
-            }
-            else if (string.Equals(step.Surface, "appearance", StringComparison.Ordinal))
-            {
-                CloseUtility();
-                EnsureAppearance();
-                owner = appearance;
-                if (step.Target.StartsWith("tab:", StringComparison.Ordinal))
-                {
-                    string tab = step.Target.Substring(4);
-                    target = delegate { return appearance.GuideTabScreen(tab); };
-                }
-                else
-                {
-                    appearance.SelectGuideTarget(step.Target);
-                    target = delegate { return appearance.GuideTargetScreen(step.Target); };
-                }
+                target = delegate { return settings.GuideTabScreen("自由练习"); };
             }
             else
             {
-                CloseAppearance();
-                EnsureSettings();
-                EnsureUtility(step.Target);
-                owner = utility;
-                target = UtilityTargetScreen;
+                CloseSettings();
+                if (step.Target == "mode_wheel" || step.Target == "settings")
+                    target = delegate { return dashboard.GuideTargetScreen(step.Target); };
             }
-            SchedulePresentation(owner, target, step);
+            var card = new GuideCalloutForm(step, progress.step, steps.Length, ChapterCount, replay,
+                true, readSettings(), demo);
+            card.Navigate += Navigate;
+            card.ModeStep += StepMode;
+            presentation = new SpotlightPresentation(owner, target, card);
+            presentation.Show();
         }
 
-        private void SchedulePresentation(Form owner, Func<Rectangle> target,
-            OnboardingStep step)
+        private void SettingsClosing(object sender, FormClosingEventArgs args)
         {
-            if (delayedShow != null) { delayedShow.Stop(); delayedShow.Dispose(); }
-            delayedShow = new System.Windows.Forms.Timer { Interval = 90 };
-            delayedShow.Tick += delegate
-            {
-                delayedShow.Stop();
-                delayedShow.Dispose();
-                delayedShow = null;
-                if (!active || owner == null || owner.IsDisposed) return;
-                presentation = new SpotlightPresentation(owner, target, step,
-                    progress.step, steps.Length, ChapterCount, replay,
-                    string.IsNullOrEmpty(step.RequiredAction)
-                        || (step.RequiredAction == "wheel" && wheelCompleted));
-                presentation.PreviousRequested += Previous;
-                presentation.NextRequested += Next;
-                presentation.SkipRequested += SkipOrExitReplay;
-                presentation.ExitRequested += RequestExit;
-                presentation.Show();
-            };
-            delayedShow.Start();
-        }
-
-        private void EnsureSettings()
-        {
-            if (settings != null && !settings.IsDisposed) return;
-            settings = settingsFactory();
-            settings.GuideTabSelected += OnSettingsTabSelected;
-            settings.GuideActionRequested += OnSettingsActionRequested;
-            settings.FormClosing += OnGuideWindowClosing;
-            settings.Show(main);
-            settings.Activate();
-        }
-
-        private void EnsureAppearance()
-        {
-            EnsureSettings();
-            if (appearance != null && !appearance.IsDisposed) return;
-            appearance = appearanceFactory();
-            appearance.GuideTabSelected += OnAppearanceTabSelected;
-            appearance.FormClosing += OnGuideWindowClosing;
-            appearance.Show(settings);
-            appearance.Activate();
-        }
-
-        private void EnsureUtility(string kind)
-        {
-            EnsureSettings();
-            if (utility != null && !utility.IsDisposed
-                && string.Equals(utilityKind, kind, StringComparison.Ordinal)) return;
-            CloseUtility();
-            if (string.Equals(kind, "accepted_answers", StringComparison.Ordinal))
-                utility = acceptedAnswersFactory();
-            else if (string.Equals(kind, "notebooks", StringComparison.Ordinal))
-                utility = notebookManagerFactory();
-            else
-                utility = statisticsFactory();
-            utilityKind = kind;
-            utility.FormClosing += OnGuideWindowClosing;
-            utility.Show(settings);
-            utility.Activate();
-        }
-
-        private Rectangle UtilityTargetScreen()
-        {
-            if (utility == null || utility.IsDisposed || !utility.Visible)
-                return Rectangle.Empty;
-            Rectangle client = utility.RectangleToScreen(utility.ClientRectangle);
-            client.Inflate(-22, -22);
-            return client.Width > 20 && client.Height > 20 ? client :
-                utility.RectangleToScreen(utility.ClientRectangle);
-        }
-
-        private void OnGuideWindowClosing(object sender, FormClosingEventArgs e)
-        {
-            if (!active || closingInternally) return;
-            e.Cancel = true;
-            RequestExit();
-        }
-
-        private void Previous()
-        {
-            if (progress.step <= 0) return;
-            progress.step--;
-            ShowStep();
-        }
-
-        private void Next()
-        {
-            OnboardingStep step = steps[progress.step];
-            if (!string.IsNullOrEmpty(step.RequiredAction)
-                && !(step.RequiredAction == "wheel" && wheelCompleted)) return;
-            if (progress.step >= steps.Length - 1)
-            {
-                Complete(false);
-                return;
-            }
-            progress.step++;
-            ShowStep();
-        }
-
-        private void AdvanceAfterRequiredAction()
-        {
-            if (!active) return;
-            if (progress.step >= steps.Length - 1)
-            {
-                Complete(false);
-                return;
-            }
-            progress.step++;
-            ShowStep();
-        }
-
-        private void OnWheelUsed()
-        {
-            if (!active || progress == null || progress.step != 0) return;
-            wheelCompleted = true;
-            if (presentation != null) presentation.MarkActionComplete(
-                "已完成滚轮切换。现在可以进入下一步。");
+            if (closing || !Active || args.CloseReason != CloseReason.UserClosing) return;
+            args.Cancel = true;
+            Navigate(GuideAction.Later);
         }
 
         internal bool HandleHomeSettingsRequested()
         {
-            if (!active || progress == null) return false;
-            OnboardingStep step = steps[progress.step];
-            if (!string.Equals(step.RequiredAction, "open_settings", StringComparison.Ordinal))
-                return true;
-            ClosePresentation();
-            EnsureSettings();
-            AdvanceAfterRequiredAction();
+            if (!Active) return false;
+            if (progress.step == 3) Navigate(GuideAction.Next);
             return true;
         }
 
-        private void OnSettingsTabSelected(string title)
+        private void Navigate(GuideAction action)
         {
-            if (!active || progress == null) return;
-            string expected = "settings_tab:" + title;
-            if (!string.Equals(steps[progress.step].RequiredAction, expected,
-                StringComparison.Ordinal)) return;
-            AdvanceAfterRequiredAction();
-        }
-
-        private bool OnSettingsActionRequested(string key)
-        {
-            if (!active || progress == null) return false;
-            string expected = "settings_action:" + key;
-            if (!string.Equals(steps[progress.step].RequiredAction, expected,
-                StringComparison.Ordinal)) return true;
-            ClosePresentation();
-            if (string.Equals(key, "appearance", StringComparison.Ordinal))
-                EnsureAppearance();
-            else
-                EnsureUtility(key);
-            AdvanceAfterRequiredAction();
-            return true;
-        }
-
-        private void OnAppearanceTabSelected(string title)
-        {
-            if (!active || progress == null) return;
-            string expected = "appearance_tab:" + title;
-            if (!string.Equals(steps[progress.step].RequiredAction, expected,
-                StringComparison.Ordinal)) return;
-            AdvanceAfterRequiredAction();
-        }
-
-        private void SkipOrExitReplay()
-        {
-            ClosePresentation();
-            using (OnboardingSkipForm skip = new OnboardingSkipForm(
-                masteryShortcut == null ? (Keys.Alt | Keys.J)
-                    : masteryShortcut(), replay))
+            if (!Active || pending) return;
+            pending = true;
+            // Never dispose the current window inside its button/key handler.
+            main.BeginInvoke((Action)delegate
             {
-                skip.ShowDialog(CurrentOwner());
-                if (skip.SkipSucceeded)
+                pending = false;
+                if (!Active) return;
+                if (action == GuideAction.Later) { Persist(); End(); return; }
+                if (action == GuideAction.Skip || (action == GuideAction.Next && progress.step == steps.Length - 1))
                 {
-                    ShowSkipSuccess(CurrentOwner());
-                    if (replay) End(false);
-                    else Complete(true);
+                    progress.completed = true;
+                    progress.skipped = action == GuideAction.Skip;
+                    Persist();
+                    End();
                     return;
                 }
-            }
-            if (active) ShowStep();
+                progress.step = Math.Max(0, progress.step + (action == GuideAction.Back ? -1 : 1));
+                Persist();
+                ShowStep();
+            });
         }
 
-        private void ShowSkipSuccess(Form owner)
+        private void Persist()
         {
-            using (OnboardingSkipSuccessForm success = new OnboardingSkipSuccessForm(replay))
-                success.ShowDialog(owner ?? main);
-        }
-
-        private Form CurrentOwner()
-        {
-            if (utility != null && !utility.IsDisposed && utility.Visible) return utility;
-            if (appearance != null && !appearance.IsDisposed && appearance.Visible) return appearance;
-            if (settings != null && !settings.IsDisposed && settings.Visible) return settings;
-            return main;
-        }
-
-        private void RequestExit()
-        {
-            if (replay)
+            if (replay) return;
+            try { store.Save(progress); }
+            catch (Exception error)
             {
-                MessageBox.Show(CurrentOwner(),
-                    "本次新手引导回放将结束。\n\n以后仍可通过主界面右上角“帮助”中的“新手引导与功能导览”重新回放。",
-                    "退出新手引导回放", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                End(false);
-                return;
+                if (!(error is IOException || error is UnauthorizedAccessException)) throw;
+                replay = true;
+                MessageBox.Show(presentation == null ? main : (Form)presentation.Card,
+                    "无法保存教程进度。本次仍可练习，下次将从上次保存的位置继续。", "新手教程",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
-            MessageBox.Show(CurrentOwner(),
-                "新手引导尚未完成。下次启动会从当前步骤继续。\n\n"
-                + "你也可以随时通过主界面右上角“帮助”中的“新手引导与功能导览”重新查看。",
-                "暂时退出新手引导", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            store.Save(progress);
-            End(false);
         }
 
-        public void NotifyApplicationClosing()
+        private void CloseCard()
         {
-            if (!active || replay) return;
-            store.Save(progress);
-            MessageBox.Show(main,
-                "新手引导会在下次启动时继续。\n\n回放入口：主界面右上角“帮助” > “新手引导与功能导览”。",
-                "新手引导未完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
-        }
-
-        private void Complete(bool skipped)
-        {
-            if (!replay)
-            {
-                progress.completed = true;
-                progress.skipped = skipped;
-                progress.step = steps.Length - 1;
-                store.Save(progress);
-            }
-            End(!skipped);
-        }
-
-        private void End(bool showCompletion)
-        {
-            active = false;
-            ClosePresentation();
-            CloseUtility();
-            CloseAppearance();
-            CloseSettings();
-            if (refreshApplication != null) refreshApplication();
-            main.Show();
-            main.Activate();
-            if (showCompletion)
-                MessageBox.Show(main,
-                    "新手引导已完成。以后可从主界面右上角“帮助”再次回放。",
-                    "引导完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
-        }
-
-        private void ClosePresentation()
-        {
-            if (delayedShow != null)
-            {
-                delayedShow.Stop(); delayedShow.Dispose(); delayedShow = null;
-            }
-            if (presentation != null)
-            {
-                presentation.Dispose();
-                presentation = null;
-            }
+            if (presentation == null) return;
+            presentation.Card.Navigate -= Navigate;
+            presentation.Card.ModeStep -= StepMode;
+            presentation.Dispose();
+            presentation = null;
         }
 
         private void CloseSettings()
         {
             if (settings == null) return;
-            closingInternally = true;
+            closing = true;
             try
             {
-                settings.GuideTabSelected -= OnSettingsTabSelected;
-                settings.GuideActionRequested -= OnSettingsActionRequested;
-                settings.FormClosing -= OnGuideWindowClosing;
+                settings.FormClosing -= SettingsClosing;
+                settings.DetachFreeSettings();
                 settings.Close();
                 settings.Dispose();
             }
-            finally { settings = null; closingInternally = false; }
+            finally { settings = null; closing = false; }
         }
 
-        private void CloseAppearance()
+        private void End()
         {
-            if (appearance == null) return;
-            closingInternally = true;
-            try
+            Dispose();
+            if (!main.IsDisposed)
             {
-                appearance.GuideTabSelected -= OnAppearanceTabSelected;
-                appearance.FormClosing -= OnGuideWindowClosing;
-                appearance.Close();
-                appearance.Dispose();
+                main.Activate();
+                dashboard.Focus();
+                if (dashboard.Child != null) dashboard.Child.Focus();
             }
-            finally { appearance = null; closingInternally = false; }
         }
 
-        private void CloseUtility()
+        public void NotifyApplicationClosing()
         {
-            if (utility == null) return;
-            closingInternally = true;
-            try
-            {
-                utility.FormClosing -= OnGuideWindowClosing;
-                utility.Close();
-                utility.Dispose();
-            }
-            finally
-            {
-                utility = null;
-                utilityKind = null;
-                closingInternally = false;
-            }
+            if (Active) Persist();
+            Dispose();
         }
 
         public void Dispose()
         {
-            dashboard.WheelUsed -= OnWheelUsed;
-            active = false;
-            ClosePresentation();
-            CloseUtility();
-            CloseAppearance();
+            if (!Active) return;
+            Active = false;
+            Application.RemoveMessageFilter(this);
+            dashboard.ModeRequested -= ModeChanged;
+            CloseCard();
             CloseSettings();
         }
     }
+
+    internal enum GuideAction { Next, Back, Later, Skip }
+
 
     internal sealed class SpotlightPresentation : IDisposable
     {
         private readonly Form owner;
         private readonly Func<Rectangle> targetProvider;
-        private readonly SpotlightMaskForm mask;
-        private readonly SpotlightRingForm ring;
-        private readonly GuideCalloutForm callout;
-        private readonly System.Windows.Forms.Timer timer;
-        private Rectangle lastOwner;
-        private Rectangle lastTarget;
+        private readonly SpotlightMaskForm mask = new SpotlightMaskForm();
+        private readonly SpotlightRingForm ring = new SpotlightRingForm();
+        private readonly Timer timer = new Timer { Interval = 140 };
+        private Rectangle lastTarget, lastOwner, lastWork;
+        internal readonly GuideCalloutForm Card;
 
-        public event Action PreviousRequested;
-        public event Action NextRequested;
-        public event Action SkipRequested;
-        public event Action ExitRequested;
-
-        public SpotlightPresentation(Form targetOwner, Func<Rectangle> provider,
-            OnboardingStep step, int index, int count, int chapterCount,
-            bool replay, bool nextEnabled)
+        internal SpotlightPresentation(Form owner, Func<Rectangle> target, GuideCalloutForm card)
         {
-            owner = targetOwner;
-            targetProvider = provider;
-            mask = new SpotlightMaskForm();
-            ring = new SpotlightRingForm();
-            callout = new GuideCalloutForm(step, index, count, chapterCount,
-                replay, nextEnabled);
-            callout.PreviousRequested += delegate { if (PreviousRequested != null) PreviousRequested(); };
-            callout.NextRequested += delegate { if (NextRequested != null) NextRequested(); };
-            callout.SkipRequested += delegate { if (SkipRequested != null) SkipRequested(); };
-            callout.ExitRequested += delegate { if (ExitRequested != null) ExitRequested(); };
-            timer = new System.Windows.Forms.Timer { Interval = 90 };
-            timer.Tick += delegate { LayoutWindows(); };
+            this.owner = owner;
+            targetProvider = target;
+            Card = card;
+            timer.Tick += delegate { Arrange(); };
         }
 
         public void Show()
         {
+            Arrange();
             mask.Show(owner);
-            ring.Show(owner);
-            callout.Show(owner);
-            LayoutWindows();
+            if (!lastTarget.IsEmpty) ring.Show(owner);
+            Card.Show(owner);
+            Card.Activate();
             timer.Start();
-            owner.Activate();
         }
 
-        public void MarkActionComplete(string message)
+        private void Arrange()
         {
-            callout.MarkActionComplete(message);
-        }
-
-        private void LayoutWindows()
-        {
-            if (owner == null || owner.IsDisposed || !owner.Visible) return;
-            Rectangle ownerClient = owner.RectangleToScreen(owner.ClientRectangle);
-            Rectangle target = targetProvider == null ? Rectangle.Empty : targetProvider();
-            target = Rectangle.Intersect(ownerClient, target);
-            if (target.Width < 8 || target.Height < 8) return;
-            target.Inflate(12, 12);
-            target = Rectangle.Intersect(ownerClient, target);
-            if (ownerClient == lastOwner && target == lastTarget) return;
-            lastOwner = ownerClient;
-            lastTarget = target;
-
-            mask.Bounds = ownerClient;
-            Rectangle local = new Rectangle(target.X - ownerClient.X,
-                target.Y - ownerClient.Y, target.Width, target.Height);
+            if (owner.IsDisposed || !owner.Visible || owner.WindowState == FormWindowState.Minimized) return;
+            var client = owner.RectangleToScreen(owner.ClientRectangle);
+            var monitor = Screen.FromControl(owner).WorkingArea;
+            var work = Rectangle.Intersect(client, monitor);
+            if (work.Width < 860 || work.Height < 520) work = monitor;
+            Rectangle target = targetProvider == null ? Rectangle.Empty :
+                Rectangle.Intersect(Rectangle.Intersect(client, monitor), targetProvider());
+            if (target.Width < 8 || target.Height < 8) target = Rectangle.Empty;
+            else
+            {
+                target.Inflate(7, 7);
+                target = Rectangle.Intersect(client, target);
+            }
+            if (client == lastOwner && work == lastWork && target == lastTarget) return;
+            lastOwner = client; lastTarget = target; lastWork = work;
+            mask.Bounds = client;
+            Rectangle local = target;
+            if (!local.IsEmpty) local.Offset(-client.Left, -client.Top);
             mask.SetHole(local);
-            ring.SetTarget(target);
-            callout.PlaceNear(target, Screen.FromRectangle(owner.Bounds).WorkingArea);
-            mask.BringToFront();
-            ring.BringToFront();
-            callout.BringToFront();
+            if (target.IsEmpty) ring.Hide();
+            else
+            {
+                ring.SetTarget(target);
+                if (mask.Visible && !ring.Visible) ring.Show(owner);
+            }
+            using (var g = owner.CreateGraphics()) Card.PlaceNear(target, work, g.DpiX / 96f);
+            if (Card.Visible) Card.BringToFront();
         }
 
         public void Dispose()
         {
             timer.Stop(); timer.Dispose();
-            callout.Close(); callout.Dispose();
-            ring.Close(); ring.Dispose();
-            mask.Close(); mask.Dispose();
+            Card.Dispose(); ring.Dispose(); mask.Dispose();
         }
     }
 
@@ -766,7 +419,7 @@ namespace EnglishDictationTool
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
             BackColor = Color.Black;
-            Opacity = .86d;
+            Opacity = .61d;
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -784,24 +437,13 @@ namespace EnglishDictationTool
         public void SetHole(Rectangle hole)
         {
             Region next = new Region(new Rectangle(Point.Empty, ClientSize));
-            using (GraphicsPath rounded = Rounded(hole, 22)) next.Exclude(rounded);
+            if (!hole.IsEmpty) using (GraphicsPath rounded = ModernUI.Round(hole, 15)) next.Exclude(rounded);
             Region previous = Region;
             Region = next;
             if (previous != null) previous.Dispose();
         }
 
-        private static GraphicsPath Rounded(Rectangle rectangle, int radius)
-        {
-            int diameter = Math.Max(2, radius * 2);
-            GraphicsPath path = new GraphicsPath();
-            path.AddArc(rectangle.Left, rectangle.Top, diameter, diameter, 180, 90);
-            path.AddArc(rectangle.Right - diameter, rectangle.Top, diameter, diameter, 270, 90);
-            path.AddArc(rectangle.Right - diameter, rectangle.Bottom - diameter,
-                diameter, diameter, 0, 90);
-            path.AddArc(rectangle.Left, rectangle.Bottom - diameter, diameter, diameter, 90, 90);
-            path.CloseFigure();
-            return path;
-        }
+
     }
 
     internal sealed class SpotlightRingForm : Form
@@ -845,10 +487,8 @@ namespace EnglishDictationTool
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             Rectangle frame = new Rectangle(17, 17,
                 Math.Max(4, ClientSize.Width - 34), Math.Max(4, ClientSize.Height - 34));
-            DrawGlow(e.Graphics, frame, 10, 12, Color.FromArgb(38, 38, 38));
-            DrawGlow(e.Graphics, frame, 6, 8, Color.FromArgb(88, 88, 88));
-            DrawGlow(e.Graphics, frame, 3, 5, Color.FromArgb(168, 168, 168));
-            DrawGlow(e.Graphics, frame, 0, 2, Color.White);
+            DrawGlow(e.Graphics, frame, 3, 5, UiPalette.Current.AccentSoft);
+            DrawGlow(e.Graphics, frame, 0, 2, GuideColors.Accent);
         }
 
         private static void DrawGlow(Graphics graphics, Rectangle frame,
@@ -856,504 +496,592 @@ namespace EnglishDictationTool
         {
             Rectangle rectangle = frame;
             rectangle.Inflate(inflation, inflation);
-            using (GraphicsPath path = Rounded(rectangle, 22 + inflation))
+            using (GraphicsPath path = ModernUI.Round(rectangle, 15 + inflation))
             using (Pen pen = new Pen(color, width))
                 graphics.DrawPath(pen, path);
         }
 
-        private static GraphicsPath Rounded(Rectangle rectangle, int radius)
+
+    }
+
+    internal static class GuideColors
+    {
+        internal static Color Base { get { return UiPalette.Current.Surface; } }
+        internal static Color Panel { get { return UiPalette.Current.Raised; } }
+        internal static Color Border { get { return UiPalette.Current.Border; } }
+        internal static Color Ink { get { return UiPalette.Current.Text; } }
+        internal static Color Quiet { get { return UiPalette.Current.Muted; } }
+        internal static Color Accent { get { return UiPalette.Current.Accent; } }
+        internal static Color Warning { get { return UiPalette.Current.Warning; } }
+    }
+
+    // The app's usual flat toolbar buttons intentionally don't take keyboard
+    // focus. These are tab stops so the tutorial also works without a mouse.
+    internal sealed class GuideButton : Button
+    {
+        internal bool Primary, Link, Selected;
+        private bool hover;
+
+        public GuideButton()
         {
-            int diameter = Math.Max(4, Math.Min(radius * 2,
-                Math.Min(rectangle.Width, rectangle.Height)));
-            GraphicsPath path = new GraphicsPath();
-            path.AddArc(rectangle.Left, rectangle.Top, diameter, diameter, 180, 90);
-            path.AddArc(rectangle.Right - diameter, rectangle.Top, diameter, diameter, 270, 90);
-            path.AddArc(rectangle.Right - diameter, rectangle.Bottom - diameter,
-                diameter, diameter, 0, 90);
-            path.AddArc(rectangle.Left, rectangle.Bottom - diameter, diameter, diameter, 90, 90);
-            path.CloseFigure();
-            return path;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer
+                | ControlStyles.ResizeRedraw | ControlStyles.AllPaintingInWmPaint, true);
+            Cursor = Cursors.Hand;
+            UseMnemonic = false;
+            FlatStyle = FlatStyle.Flat;
+            FlatAppearance.BorderSize = 0;
+            BackColor = GuideColors.Base;
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hover = true; Invalidate(); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = false; Invalidate(); }
+        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.Clear(Parent.BackColor);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Color text = Primary ? UiPalette.Current.OnAccent : Selected ? GuideColors.Accent
+                : Link && !hover ? GuideColors.Quiet : GuideColors.Ink;
+            Color fill = Primary ? GuideColors.Accent : Selected ? UiPalette.Current.AccentSoft :
+                Link ? Parent.BackColor : UiPalette.Current.Hover;
+            if (hover && Enabled) fill = ModernUI.Blend(fill, Color.White, Primary ? .14f : .06f);
+            if (!Enabled) { fill = GuideColors.Panel; text = GuideColors.Quiet; }
+            using (var shape = ModernUI.Round(new Rectangle(1, 1, Width - 3, Height - 3), Height / 4))
+            using (Brush b = new SolidBrush(fill))
+            using (var outline = new Pen(Primary ? GuideColors.Ink : GuideColors.Accent, 1.5f))
+            {
+                g.FillPath(b, shape);
+                if (Focused && ShowFocusCues) g.DrawPath(outline, shape);
+            }
+            TextRenderer.DrawText(g, Text, Font, ClientRectangle, text, TextFormatFlags.NoPrefix |
+                TextFormatFlags.NoPadding | TextFormatFlags.HorizontalCenter |
+                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        }
+    }
+
+
+    internal sealed class GuidePanel : Panel
+    {
+        internal int Radius;
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(Parent.BackColor);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var background = new SolidBrush(BackColor))
+            using (var shape = ModernUI.Round(new Rectangle(0, 0, Width - 1, Height - 1), Radius))
+                g.FillPath(background, shape);
         }
     }
 
     internal sealed class GuideCalloutForm : Form
     {
-        private readonly Button previous;
-        private readonly Button next;
-        private readonly Button skip;
-        private readonly Button exit;
-        private readonly Label status;
+        private const int BaseWidth = 556;
+        private const int MarginX = 28;
+        private const int BodyWidth = BaseWidth - 2 * MarginX;
+        private const int PanelTop = 177;
+        private readonly OnboardingStep step;
+        private readonly int index, count, sceneHeight;
+        private readonly bool replay;
+        private readonly StudySettings options;
+        private readonly GuidePractice demo;
+        private readonly List<Font> ownedFonts = new List<Font>();
+        private float scale;
+        private int wheelRemainder;
+        private Panel scene, field;
+        private Label caption, subject, explanation, status;
+        private TextBox edit;
+        private GuideButton next, hint, favorite, pause;
+        private int HeightUnits { get { return PanelTop + sceneHeight + 131; } }
+        private bool Example { get { return step.Target == "example"; } }
+        private bool Phrase { get { return step.Target == "phrase"; } }
+        private bool Solved { get { return Example ? demo.ExampleDone : demo.PhraseDone; } }
 
-        public event Action PreviousRequested;
-        public event Action NextRequested;
-        public event Action SkipRequested;
-        public event Action ExitRequested;
+        internal event Action<GuideAction> Navigate;
+        internal event Action<int> ModeStep;
 
         public GuideCalloutForm(OnboardingStep step, int index, int count,
-            int chapterCount, bool replay, bool nextEnabled)
+            int chapterCount, bool replay, bool nextEnabled, StudySettings options = null, GuidePractice demo = null)
         {
+            this.step = step; this.index = index; this.count = count;
+            this.replay = replay;
+            this.options = options ?? StudySettings.Defaults();
+            this.demo = demo ?? new GuidePractice();
+            sceneHeight = Example || Phrase ? 191 : index == 0 ? 114 : index == 3 ? 144 : 141;
             ModernUI.ApplyAppIcon(this);
+            Text = "新手教程 · " + step.Path;
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
-            BackColor = Color.FromArgb(24, 28, 35);
-            ForeColor = Theme.Text;
-            Font = Theme.UiFont;
-            AutoScaleMode = AutoScaleMode.Dpi;
-
-            int width = 600;
-            int horizontal = 30;
-            int contentWidth = width - horizontal * 2;
-            Font titleFont = new Font("Microsoft YaHei UI", 16f, FontStyle.Bold);
-            Font bodyFont = new Font("Microsoft YaHei UI", 10.5f, FontStyle.Regular);
-            Font pathFont = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
-            int titleHeight = Math.Max(52, Measure(step.Title, titleFont, contentWidth) + 10);
-            int pathHeight = Math.Max(36, Measure(step.Path, pathFont, contentWidth) + 8);
-            int descriptionHeight = Math.Max(76,
-                Measure(step.Description, bodyFont, contentWidth) + 18);
-            int y = 22;
-
-            Label stepLabel = MakeLabel(string.Format(
-                "功能 {0:00} / {1:00}    步骤 {2:00} / {3:00}",
-                step.Chapter, chapterCount, index + 1, count),
-                Theme.MutedText, Theme.UiFont, horizontal, y, contentWidth, 28);
-            Controls.Add(stepLabel); y += 34;
-            Label title = MakeLabel(step.Title, Theme.Text, titleFont,
-                horizontal, y, contentWidth, titleHeight);
-            Controls.Add(title); y += titleHeight + 4;
-            Label path = MakeLabel(step.Path, Color.FromArgb(191, 210, 225),
-                pathFont, horizontal, y, contentWidth, pathHeight);
-            Controls.Add(path); y += pathHeight + 6;
-            Label description = MakeLabel(step.Description, Theme.Text, bodyFont,
-                horizontal, y, contentWidth, descriptionHeight);
-            Controls.Add(description); y += descriptionHeight + 8;
-            status = MakeLabel(nextEnabled ? string.Empty : "请在高亮区域完成操作",
-                Color.FromArgb(96, 211, 132), bodyFont,
-                horizontal, y, contentWidth, 38);
-            Controls.Add(status); y += 46;
-
-            FlowLayoutPanel actions = new FlowLayoutPanel {
-                Location = new Point(horizontal, y), Size = new Size(contentWidth, 52),
-                FlowDirection = FlowDirection.RightToLeft, WrapContents = false,
-                BackColor = BackColor, Padding = new Padding(0, 5, 0, 0) };
-            next = Button("下一步", 112);
-            if (index == count - 1) next.Text = "完成引导";
-            next.Enabled = nextEnabled;
-            previous = Button("上一步", 102);
-            previous.Enabled = index > 0;
-            skip = Button("跳过教程", 126);
-            exit = Button("暂时退出", 126);
-            actions.Controls.Add(next);
-            actions.Controls.Add(previous);
-            actions.Controls.Add(exit);
-            actions.Controls.Add(skip);
-            Controls.Add(actions);
-            ClientSize = new Size(width, y + 70);
-            next.Click += delegate { if (NextRequested != null) NextRequested(); };
-            previous.Click += delegate { if (PreviousRequested != null) PreviousRequested(); };
-            skip.Click += delegate { if (SkipRequested != null) SkipRequested(); };
-            exit.Click += delegate { if (ExitRequested != null) ExitRequested(); };
-            Theme.Apply(this);
-            stepLabel.Font = Theme.UiFont;
-            title.Font = titleFont;
-            path.Font = pathFont;
-            description.Font = bodyFont;
-            status.Font = bodyFont;
-            UpdateRoundedRegion();
+            AutoScaleMode = AutoScaleMode.None;
+            BackColor = GuideColors.Base;
+            ForeColor = GuideColors.Ink;
+            DoubleBuffered = true;
+            using (var g = Graphics.FromHwnd(IntPtr.Zero))
+                PlaceNear(Rectangle.Empty, Screen.FromPoint(Cursor.Position).WorkingArea, g.DpiX / 96f);
+            Shown += delegate { FocusStep(); };
         }
 
-        private static int Measure(string text, Font font, int width)
+        private int P(float value) { return (int)Math.Round(value * scale); }
+
+        private Font Face(float size, bool bold = false, bool english = false)
         {
-            return TextRenderer.MeasureText(text ?? string.Empty, font,
-                new Size(width, int.MaxValue), TextFormatFlags.WordBreak
-                | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPadding).Height;
+            var font = new Font(english ? "Segoe UI" : "Microsoft YaHei UI", size * scale,
+                bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
+            ownedFonts.Add(font);
+            return font;
         }
 
-        private static Label MakeLabel(string text, Color color, Font font,
-            int x, int y, int width, int height)
+        private T Add<T>(Control parent, T control, int x, int y, int w, int h) where T : Control
         {
-            return new Label { Text = text ?? string.Empty,
-                Location = new Point(x, y), Size = new Size(width, height),
-                Font = font, ForeColor = color, BackColor = Color.Transparent,
-                AutoEllipsis = false, TextAlign = ContentAlignment.MiddleLeft };
+            control.SetBounds(P(x), P(y), P(w), P(h));
+            parent.Controls.Add(control);
+            return control;
         }
 
-        private static Button Button(string text, int width)
+        private Label LabelAt(Control host, string value, int x, int y, int w, int h,
+            float size, Color ink, bool bold = false, bool english = false)
         {
-            return new ModernButton { Text = text, Width = width, Height = 40,
-                Margin = new Padding(6, 0, 0, 0), Subtle = true };
+            return Add(host, new Label { Text = value, AutoSize = false, UseMnemonic = false,
+                TextAlign = ContentAlignment.MiddleLeft, Font = Face(size, bold, english),
+                ForeColor = ink, BackColor = host.BackColor }, x, y, w, h);
         }
 
-        public void MarkActionComplete(string message)
+        private GuideButton ButtonAt(Control parent, string title, int x, int y, int w, int h,
+            Action click, bool primary = false, bool link = false)
         {
-            status.Text = message;
-            next.Enabled = true;
+            var button = new GuideButton { Text = title, Primary = primary, Link = link,
+                Font = Face(link ? 14 : 15, primary), TabIndex = parent.Controls.Count + 2 };
+            button.Click += delegate { click(); };
+            return Add(parent, button, x, y, w, h);
         }
 
-        internal bool HasClippedTextForTests()
+        private static string KeyName(int value)
         {
-            foreach (Control control in Controls)
+            if (value == (int)Keys.Enter) return "Enter";
+            if (value == (int)Keys.Escape) return "Esc";
+            return new KeysConverter().ConvertToString((Keys)value);
+        }
+
+        private void Send(GuideAction action) { if (Navigate != null) Navigate(action); }
+
+        private void Compose(float factor)
+        {
+            scale = factor;
+            bool wasActive = ContainsFocus;
+            SuspendLayout();
+            while (Controls.Count > 0) Controls[0].Dispose();
+            foreach (var font in ownedFonts) font.Dispose();
+            ownedFonts.Clear();
+            ClientSize = new Size(P(BaseWidth), P(HeightUnits));
+            using (var outer = ModernUI.Round(ClientRectangle, P(20)))
             {
-                Label label = control as Label;
-                if (label == null || string.IsNullOrEmpty(label.Text)) continue;
-                Size measured = TextRenderer.MeasureText(label.Text, label.Font,
-                    new Size(Math.Max(1, label.ClientSize.Width), int.MaxValue),
-                    TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl
-                    | TextFormatFlags.NoPadding);
-                if (measured.Height > label.ClientSize.Height + 2) return true;
+                Region old = Region;
+                Region = new Region(outer);
+                if (old != null) old.Dispose();
             }
-            return false;
+            LabelAt(this, (replay ? "教程回放" : "新手教程") + "    " + (index + 1).ToString("00") +
+                " / " + count.ToString("00") + "      " + step.Path, MarginX, 15, BodyWidth - 98,
+                29, 14, GuideColors.Accent, true);
+            ButtonAt(this, replay ? "退出回放" : "跳过教程", BaseWidth - 113, 11, 95, 37,
+                delegate { Send(replay ? GuideAction.Later : GuideAction.Skip); }, false, true);
+            LabelAt(this, step.Title, MarginX - 2, 72, BodyWidth + 4, 39, 25, GuideColors.Ink, true);
+            LabelAt(this, step.Description, MarginX, 115, BodyWidth, 49, 16, GuideColors.Quiet);
+
+            scene = Add(this, new GuidePanel { Radius = P(14), BackColor = GuideColors.Panel, ForeColor = GuideColors.Ink },
+                MarginX, PanelTop, BodyWidth, sceneHeight);
+
+            status = LabelAt(this, "", MarginX, PanelTop + sceneHeight + 7, BodyWidth, 47, 14.5f, GuideColors.Quiet);
+            int y = HeightUnits - 67;
+            if (!replay)
+                ButtonAt(this, "稍后继续", MarginX - 8, y, 86, 43, delegate { Send(GuideAction.Later); }, false, true);
+            if (index > 0)
+                ButtonAt(this, "上一步", BaseWidth - MarginX - 242, y, 94, 43, delegate { Send(GuideAction.Back); });
+            next = ButtonAt(this, "", BaseWidth - MarginX - 138, y, 138, 43, Primary, true);
+            next.TabIndex = 1;
+            if (index == 0) BuildModes();
+            else if (Example || Phrase) BuildExercise();
+            else if (index == 3) BuildShortcuts();
+            else BuildSummary();
+            ResumeLayout(false);
+            Invalidate();
+            if (wasActive) FocusStep();
         }
 
-        public void PlaceNear(Rectangle target, Rectangle working)
+        private void BuildModes()
         {
-            int gap = 24;
-            Point[] choices = {
-                new Point(target.Right + gap, target.Top + (target.Height - Height) / 2),
-                new Point(target.Left - Width - gap, target.Top + (target.Height - Height) / 2),
-                new Point(target.Left + (target.Width - Width) / 2, target.Bottom + gap),
-                new Point(target.Left + (target.Width - Width) / 2, target.Top - Height - gap)
+            LabelAt(scene, "切换模式", 20, 13, 150, 28, 14, GuideColors.Quiet);
+            subject = LabelAt(scene, "", 20, 42, 460, 52, 21, GuideColors.Ink, true);
+            UpdateMode();
+            next.Text = "试填例句";
+        }
+
+        internal void UpdateMode()
+        {
+            if (index != 0 || subject == null) return;
+            string selected = demo.Mode == "new" ? "新学" : demo.Mode == "free" ? "自由练习" :
+                demo.Mode == "list_review" ? "历史列表复习" : demo.Mode == "problem_review" ? "错题与易错词复习" : "";
+            subject.Text = selected.Length == 0 ? "滚动鼠标，或按 ↑ ↓ 试试" : "已选中「" + selected + "」";
+            subject.ForeColor = selected.Length == 0 ? GuideColors.Ink : GuideColors.Accent;
+            status.Text = selected.Length == 0 ? "接下来有两道示例题。答案和收藏都不会写入学习记录。" :
+                "切换成功。正式学习时，选好模式后按 Enter 或点击开始按钮。";
+        }
+
+        private void BuildExercise()
+        {
+            const int inner = BodyWidth - 40;
+            caption = LabelAt(scene, "", 20, 11, inner, 26, 14, GuideColors.Accent, true);
+            subject = LabelAt(scene, "", 19, 40, inner, 39, 23, GuideColors.Ink, true, true);
+            explanation = LabelAt(scene, "", 20, 81, inner, 31, 15, GuideColors.Quiet);
+            field = Add(scene, new GuidePanel { Radius = P(9), BackColor = UiPalette.Current.Background }, 20, 124, 362, 48);
+            field.Paint += delegate(object sender, PaintEventArgs args)
+            {
+                args.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var outline = new Pen(edit.Focused ? GuideColors.Accent : GuideColors.Border,
+                    Math.Max(1f, scale * 1.35f)))
+                using (var rounded = ModernUI.Round(new Rectangle(1, 1, field.Width - 3, field.Height - 3), P(9)))
+                    args.Graphics.DrawPath(outline, rounded);
             };
-            foreach (Point choice in choices)
+
+            edit = Add(field, new TextBox { BackColor = field.BackColor, ForeColor = GuideColors.Ink,
+                Font = Face(18, false, true), BorderStyle = BorderStyle.None, MaxLength = 80,
+                TabIndex = 0, Name = "sampleAnswer", AccessibleName = "示例答案",
+                Text = Example ? demo.ExampleText : demo.PhraseText }, 14, 11, 277, 28);
+            edit.Top = (field.Height - edit.PreferredHeight) / 2;
+            edit.GotFocus += delegate { field.Invalidate(); };
+            edit.LostFocus += delegate { field.Invalidate(); };
+            edit.TextChanged += delegate
             {
-                Rectangle candidate = new Rectangle(choice, Size);
-                if (working.Contains(candidate)) { Location = choice; return; }
-            }
-            int x = Math.Max(working.Left + 14, working.Right - Width - 24);
-            int y = Math.Max(working.Top + 14, working.Bottom - Height - 24);
-            Location = new Point(x, y);
-        }
-
-        protected override void OnResize(EventArgs e)
-        {
-            base.OnResize(e);
-            UpdateRoundedRegion();
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            base.OnPaint(e);
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using (GraphicsPath path = Rounded(new Rectangle(1, 1,
-                Math.Max(2, ClientSize.Width - 3), Math.Max(2, ClientSize.Height - 3)), 20))
-            using (Pen pen = new Pen(Color.FromArgb(210, 210, 210), 2f))
-                e.Graphics.DrawPath(pen, path);
-        }
-
-        private void UpdateRoundedRegion()
-        {
-            if (ClientSize.Width < 4 || ClientSize.Height < 4) return;
-            using (GraphicsPath path = Rounded(new Rectangle(Point.Empty, ClientSize), 22))
-            {
-                Region previous = Region;
-                Region = new Region(path);
-                if (previous != null) previous.Dispose();
-            }
-        }
-
-        private static GraphicsPath Rounded(Rectangle rectangle, int radius)
-        {
-            int diameter = Math.Max(4, Math.Min(radius * 2,
-                Math.Min(rectangle.Width, rectangle.Height)));
-            GraphicsPath path = new GraphicsPath();
-            path.AddArc(rectangle.Left, rectangle.Top, diameter, diameter, 180, 90);
-            path.AddArc(rectangle.Right - diameter, rectangle.Top, diameter, diameter, 270, 90);
-            path.AddArc(rectangle.Right - diameter, rectangle.Bottom - diameter,
-                diameter, diameter, 0, 90);
-            path.AddArc(rectangle.Left, rectangle.Bottom - diameter, diameter, diameter, 90, 90);
-            path.CloseFigure();
-            return path;
-        }
-    }
-
-    internal enum OnboardingWelcomeChoice
-    {
-        Cancel,
-        Start,
-        Skip
-    }
-
-    internal sealed class OnboardingWelcomeForm : Form
-    {
-        public OnboardingWelcomeChoice Choice { get; private set; }
-
-        public OnboardingWelcomeForm(bool replay, int currentStep, int totalSteps)
-        {
-            ModernUI.ApplyAppIcon(this);
-            Text = replay ? "回放新手引导" : "欢迎使用 KRY 增强版";
-            StartPosition = FormStartPosition.CenterParent;
-            FormBorderStyle = FormBorderStyle.FixedDialog;
-            MinimizeBox = false;
-            MaximizeBox = false;
-            ShowInTaskbar = false;
-            ClientSize = new Size(740, 560);
-            AutoScaleMode = AutoScaleMode.Dpi;
-            BackColor = Theme.Background;
-            ForeColor = Theme.Text;
-            Font = Theme.UiFont;
-
-            Label heading = new Label {
-                Text = replay ? "准备回放功能导览" :
-                    (currentStep > 0 ? "继续完成新手引导" : "先花几分钟认识这款工具"),
-                Location = new Point(42, 40), Size = new Size(656, 64),
-                Font = new Font("Microsoft YaHei UI", 21f, FontStyle.Bold),
-                TextAlign = ContentAlignment.MiddleCenter };
-            string bodyText = "接下来会直接使用程序的真实界面。你需要亲自滚动学习模式、"
-                + "点击设置、切换标签页并打开相应功能，这样引导结束后仍能沿同一路径找到它们。\n\n"
-                + "深色遮罩会隐藏无关内容，圆角荧光边框表示当前需要操作的位置。"
-                + "引导不会修改你的学习进度或设置。\n\n"
-                + "预计用时约 3 分钟。中途退出后，下次会从当前进度继续；"
-                + "也可从主界面右上角“帮助”中的“新手引导与功能导览”回放。";
-            Font bodyFont = new Font("Microsoft YaHei UI", 11.5f, FontStyle.Regular);
-            int bodyHeight = Math.Max(270, TextRenderer.MeasureText(bodyText, bodyFont,
-                new Size(612, int.MaxValue), TextFormatFlags.WordBreak
-                | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPadding).Height + 12);
-            Label body = new Label { Text = bodyText,
-                Location = new Point(64, 120), Size = new Size(612, bodyHeight),
-                Font = bodyFont,
-                ForeColor = Theme.Text, TextAlign = ContentAlignment.TopLeft,
-                AutoEllipsis = false };
-            Label progress = new Label {
-                Text = replay || currentStep == 0 ? string.Empty : string.Format(
-                    "上次进度  {0} / {1}", currentStep + 1, totalSteps),
-                Location = new Point(64, 126 + bodyHeight), Size = new Size(612, 32),
-                ForeColor = Theme.MutedText, TextAlign = ContentAlignment.MiddleCenter };
-            Button start = new ModernButton {
-                Text = replay ? "开始回放" : (currentStep > 0 ? "继续引导" : "开始引导"),
-                Width = 150, Height = 48, Primary = true };
-            Button skip = new ModernButton { Text = "跳过教程", Width = 130, Height = 48 };
-            Button later = new ModernButton {
-                Text = replay ? "取消" : "暂不开始", Width = 130, Height = 48 };
-            FlowLayoutPanel actions = new FlowLayoutPanel {
-                Location = new Point(64, 168 + bodyHeight), Size = new Size(612, 62),
-                FlowDirection = FlowDirection.RightToLeft, WrapContents = false,
-                BackColor = Theme.Background };
-            actions.Controls.Add(start);
-            actions.Controls.Add(later);
-            actions.Controls.Add(skip);
-            start.Click += delegate { Choice = OnboardingWelcomeChoice.Start; Close(); };
-            skip.Click += delegate { Choice = OnboardingWelcomeChoice.Skip; Close(); };
-            later.Click += delegate { Choice = OnboardingWelcomeChoice.Cancel; Close(); };
-            Controls.Add(heading);
-            Controls.Add(body);
-            Controls.Add(progress);
-            Controls.Add(actions);
-            ClientSize = new Size(740, 250 + bodyHeight);
-            Theme.Apply(this);
-            heading.Font = new Font("Microsoft YaHei UI", 21f, FontStyle.Bold);
-            body.Font = bodyFont;
-            progress.Font = Theme.UiFont;
-        }
-    }
-
-    internal sealed class OnboardingSkipForm : Form
-    {
-        private readonly Keys masteryShortcut;
-        private readonly TextBox answer;
-        private readonly Label feedback;
-        private readonly Label shortcutHint;
-        private System.Windows.Forms.Timer returnTimer;
-        public bool SkipSucceeded { get; private set; }
-
-        public OnboardingSkipForm(Keys shortcut, bool showShortcutHint)
-        {
-            masteryShortcut = shortcut;
-            ModernUI.ApplyAppIcon(this);
-            Text = "跳过教程";
-            StartPosition = FormStartPosition.CenterParent;
-            FormBorderStyle = FormBorderStyle.FixedDialog;
-            MinimizeBox = false; MaximizeBox = false; ShowInTaskbar = false;
-            ClientSize = new Size(620, 420);
-            BackColor = Theme.Background; ForeColor = Theme.Text; Font = Theme.UiFont;
-
-            Label caption = new Label { Text = "跳过教程验证", Location = new Point(42, 36),
-                Width = 536, Height = 54, Font = new Font("Microsoft YaHei UI", 20f, FontStyle.Bold),
-                TextAlign = ContentAlignment.MiddleCenter };
-            Label meaning = new Label { Text = "中文释义\n跳过；略过", Location = new Point(42, 108),
-                Width = 536, Height = 78, Font = new Font("Microsoft YaHei UI", 14f),
-                TextAlign = ContentAlignment.MiddleCenter };
-            shortcutHint = new Label {
-                Text = showShortcutHint ? "按 "
-                    + new KeysConverter().ConvertToString(masteryShortcut)
-                    + " 斩去单词" : string.Empty,
-                Location = new Point(42, 181), Width = 536, Height = 34,
-                Font = new Font("Microsoft YaHei UI", 11f, FontStyle.Bold),
-                ForeColor = Theme.MutedText, TextAlign = ContentAlignment.MiddleCenter };
-            answer = new TextBox { Location = new Point(110, 220), Width = 400,
-                Height = 42, TextAlign = HorizontalAlignment.Center,
-                Font = new Font("Segoe UI", 16f) };
-            Button submit = new ModernButton { Text = "提交", Location = new Point(220, 282),
-                Width = 180, Height = 46, Primary = true };
-            feedback = new Label { Location = new Point(42, 342), Width = 536, Height = 44,
-                ForeColor = Theme.Error, TextAlign = ContentAlignment.MiddleCenter };
-            submit.Click += delegate { FailedAttempt(); };
-            Controls.Add(caption); Controls.Add(meaning); Controls.Add(shortcutHint); Controls.Add(answer);
-            Controls.Add(submit); Controls.Add(feedback);
-            AcceptButton = submit;
-            Theme.Apply(this);
-            caption.Font = new Font("Microsoft YaHei UI", 20f, FontStyle.Bold);
-            meaning.Font = new Font("Microsoft YaHei UI", 14f, FontStyle.Regular);
-            shortcutHint.Font = new Font("Microsoft YaHei UI", 11f, FontStyle.Bold);
-            shortcutHint.ForeColor = Theme.MutedText;
-            answer.Font = new Font("Segoe UI", 16f, FontStyle.Regular);
-            feedback.ForeColor = Theme.Error;
-            Shown += delegate { answer.Focus(); };
-        }
-
-        internal string ShortcutHintForTests
-        {
-            get { return shortcutHint.Text; }
-        }
-
-        private void FailedAttempt()
-        {
-            feedback.Text = "未达成跳过条件喵";
-            answer.Enabled = false;
-            if (returnTimer != null) { returnTimer.Stop(); returnTimer.Dispose(); }
-            returnTimer = new System.Windows.Forms.Timer { Interval = 1100 };
-            returnTimer.Tick += delegate
-            {
-                returnTimer.Stop(); returnTimer.Dispose(); returnTimer = null;
-                DialogResult = DialogResult.Cancel;
-                Close();
+                if (Example) demo.ExampleText = edit.Text;
+                else demo.PhraseText = edit.Text;
             };
-            returnTimer.Start();
+            field.Click += delegate { edit.Focus(); };
+            LabelAt(field, "Enter", 304, 8, 51, 32, 14, GuideColors.Quiet, true, true);
+            hint = ButtonAt(scene, Example ? "看提示" : "看示例", 392, 124, 88, 48, Hint);
+            RefreshExercise();
+        }
+
+        private void RefreshExercise()
+        {
+            bool preview = Example && demo.Preview < 3;
+            field.Visible = hint.Visible = !preview;
+            if (preview)
+            {
+                string[] names = { "单词", "例句", "释义" };
+                caption.Text = "新学预习     " + (demo.Preview + 1) + " / 3    " + names[demo.Preview];
+                subject.Text = demo.Preview == 0 ? "apple" : "I picked two apples today.";
+                explanation.Text = demo.Preview == 0 ? "先读这个单词，想一想它的意思。" :
+                    demo.Preview == 1 ? "注意 two 后面的复数形式。" : "apple    苹果      /      apples    苹果的复数形式";
+                next.Text = demo.Preview == 0 ? "看例句" : demo.Preview == 1 ? "看释义" : "开始填空";
+                status.Text = "新学会先展示整组单词。这里用一个词演示。";
+                LabelAt(scene, "按 " + KeyName(options.previewKey) + "  " + next.Text,
+                    20, 123, 460, 48, 16, GuideColors.Accent, true).Name = "previewKey";
+                return;
+            }
+            if (Example)
+            {
+                bool first = options.exampleFirstLetterHints;
+                caption.Text = "例句填空    ·    只填空缺部分";
+                subject.Text = demo.Question.Render(ExampleRevealFlow.ShowsFirstLetter(demo.Reveal, first));
+                explanation.Text = ExampleRevealFlow.ShowsMeaning(demo.Reveal, first)
+                    ? "中文释义    苹果" : "根据 two，写出 apple 在句子中的正确形式。";
+                status.Text = "留空按 " + KeyName(options.exampleHintKey) +
+                    (first ? " 依次看首字母和释义。" : " 看释义。") + "输入后按 Enter 提交。";
+            }
+            else
+            {
+                caption.Text = options.strictPhrases ? "词组拼写    ·    当前严格判定" : "词组拼写    ·    当前宽松判定";
+                subject.Text = GuidePractice.Phrase;
+                explanation.Text = options.strictPhrases ? "跳入水中。请完整输入上面的词条，包含斜线。" :
+                    "跳入水中。选一种完整写法，不要漏掉 dive。";
+                status.Text = options.strictPhrases ? "已关闭词组宽松判定。开启后，dive in 和 dive into 都能判对。" :
+                    "词库用斜线标出两种写法。可以输入 dive in 或 dive into，再按 Enter。";
+            }
+            next.Text = "提交答案";
+            if (Solved) Success();
+            else if (Example ? demo.WrongExample : demo.WrongPhrase) ShowMistake();
+        }
+
+        private void Hint()
+        {
+            if (Example)
+            {
+                bool first = options.exampleFirstLetterHints;
+                if (!ExampleRevealFlow.ReadyToSubmit(demo.Reveal, first))
+                {
+                    demo.Reveal = ExampleRevealFlow.NextStage(demo.Reveal, first);
+                    RefreshExercise();
+                    if (ExampleRevealFlow.ShowsMeaning(demo.Reveal, first))
+                        status.Text = "填写句子中实际出现的形式。输入后按 Enter 提交。";
+                }
+                else status.Text = "示例答案是 apples。正式练习中，提示用完后再按提示键就会提交。";
+            }
+            else status.Text = options.strictPhrases ? "当前严格判定，请输入 dive into / in。" :
+                "输入 dive in 即可。只写 in 或 dive 会漏掉核心词。";
+            edit.Focus();
+        }
+
+        private void Submit()
+        {
+            if (!ExampleRevealFlow.HasTypedAnswer(edit.Text)) { Hint(); return; }
+            bool right = Example ? demo.CheckExample(edit.Text) : demo.CheckPhrase(edit.Text, options.strictPhrases);
+            if (right)
+            {
+                if (Example) demo.ExampleDone = true; else demo.PhraseDone = true;
+                Success();
+                next.Focus();
+                return;
+            }
+            if (Example) demo.WrongExample = true; else demo.WrongPhrase = true;
+            ShowMistake();
+            edit.Focus(); edit.SelectAll();
+        }
+
+        private void ShowMistake()
+        {
+            status.ForeColor = GuideColors.Warning;
+            status.Text = Example ? "这里应填 apples。two 后用复数，再试一次。正式新学会稍后复现错题。" :
+                options.strictPhrases ? "严格判定需要完整词条。请再输入 dive into / in。" :
+                "试试 dive in，或写成 dive into。斜线两侧共用的 dive 不能省略。";
+            next.Text = "再试一次";
+        }
+
+        private void Success()
+        {
+            edit.ReadOnly = true;
+            edit.ForeColor = GuideColors.Accent;
+            hint.Enabled = false;
+            status.ForeColor = GuideColors.Accent;
+            bool corrected = Example ? demo.WrongExample : demo.WrongPhrase;
+            status.Text = (corrected ? "订正成功！" : "答对了！") + (Example ?
+                "句子里是 apples，填空时要保留实际词形。" :
+                options.freeRetryOnWrong ? "自由练习已开启答错后重试当前词。" :
+                "自由练习已关闭答错后重试，本次演示仍可重复尝试。");
+            next.Text = Example ? "试试词组" : "练习快捷键";
+        }
+
+
+        private void BuildShortcuts()
+        {
+            favorite = ButtonAt(scene, "收藏示例", 18, 15, 142, 48, ToggleFavorite);
+            pause = ButtonAt(scene, "暂停示例", 18, 81, 142, 48, TogglePause);
+            caption = LabelAt(scene, "", 181, 15, 300, 48, 15, GuideColors.Ink);
+            explanation = LabelAt(scene, "", 181, 81, 300, 48, 15, GuideColors.Ink);
+            RefreshShortcuts();
+            next.Text = "打开设置";
+        }
+
+        private void RefreshShortcuts()
+        {
+            favorite.Enabled = !demo.Paused;
+            favorite.Selected = demo.Favorite;
+            favorite.Text = demo.Favorite ? "已收藏示例" : "收藏示例";
+            pause.Text = demo.Paused ? "继续示例" : "暂停示例";
+            caption.Text = KeyName(options.favoriteKey) + (demo.Favorite ? "    移出快捷收藏夹" : "    加入快捷收藏夹");
+            explanation.Text = KeyName(options.pauseKey) + (demo.Paused ? "    恢复演练" : "    暂停演练");
+            status.ForeColor = demo.Paused ? GuideColors.Warning : GuideColors.Quiet;
+            status.Text = demo.Paused ? "已暂停。再次按 " + KeyName(options.pauseKey) + " 恢复，示例内容会保留。" :
+                "演练只在本页生效。点主页高亮的「设置」，或用下方按钮查看练习范围。";
+        }
+
+        private void ToggleFavorite()
+        {
+            if (demo.Paused) return;
+            demo.Favorite = !demo.Favorite;
+            RefreshShortcuts();
+            status.ForeColor = GuideColors.Accent;
+            status.Text = demo.Favorite ? "示例已收藏。正式练习中，收藏不会改变错题或已掌握状态。" :
+                "示例已移出收藏夹。真实收藏没有变化。";
+        }
+
+        private void TogglePause()
+        {
+            demo.Paused = !demo.Paused;
+            RefreshShortcuts();
+            if (!demo.Paused)
+            {
+                status.ForeColor = GuideColors.Accent;
+                status.Text = "已恢复。" + (demo.Favorite ? "示例仍在收藏夹里。" : "") + "可以打开设置看看了。";
+            }
+        }
+
+        private void BuildSummary()
+        {
+            string[] titles = { "每日计划", "答题与归档", "快捷键", "外观" };
+            string[] actions = { "安排每天学习和复习的数量", "设置题型和词组宽松判定", "更改提示、暂停和收藏按键", "预览配色，更改字体和壁纸" };
+            for (int i = 0; i < titles.Length; ++i)
+            {
+                LabelAt(scene, titles[i], 20, 3 + i * 34, 120, 32, 16, GuideColors.Accent, true);
+                LabelAt(scene, actions[i], 146, 3 + i * 34, 336, 32, 16, GuideColors.Ink);
+            }
+            status.ForeColor = GuideColors.Accent;
+            status.Text = demo.Solved == 2 ? "两题都答对了！正式练习会显示连对和达标提示。可从「帮助」回放。" :
+                "正式练习答对后会显示进度。想再看一遍，可从主页「帮助」回放教程。";
+            next.Text = replay ? "结束回放" : "完成教程";
+        }
+
+        private void FocusStep()
+        {
+            if ((Example && demo.Preview >= 3 || Phrase) && !Solved)
+            {
+                edit.Focus();
+                if (Example ? demo.WrongExample : demo.WrongPhrase) edit.SelectAll();
+                else edit.SelectionStart = edit.TextLength;
+            }
+            else next.Focus();
+        }
+
+        private void Primary()
+        {
+            if (Example && demo.Preview < 3)
+            {
+                demo.Preview++;
+                if (scene.Controls.ContainsKey("previewKey"))
+                    scene.Controls["previewKey"].Dispose();
+                RefreshExercise(); FocusStep();
+            }
+            else if ((Example || Phrase) && !Solved) Submit();
+            else Send(GuideAction.Next);
+        }
+
+        internal bool HandleKey(Keys key)
+        {
+            if (index == 3 && key == (Keys)options.pauseKey) { TogglePause(); return true; }
+            if (index == 3 && key == (Keys)options.favoriteKey) { ToggleFavorite(); return true; }
+            if (key == Keys.Escape) { Send(GuideAction.Later); return true; }
+            if (index == 0 && (key == Keys.Up || key == Keys.Down))
+            {
+                if (ModeStep != null) ModeStep(key == Keys.Up ? -1 : 1);
+                return true;
+            }
+            if (Example && demo.Preview < 3 && key == (Keys)options.previewKey)
+            { Primary(); return true; }
+            if (Example && demo.Preview == 3 && !Solved && key == (Keys)options.exampleHintKey)
+            {
+                if (ExampleRevealFlow.HasTypedAnswer(edit.Text) && (key == Keys.Enter
+                    || ExampleRevealFlow.ReadyToSubmit(demo.Reveal, options.exampleFirstLetterHints))) Submit();
+                else Hint();
+                return true;
+            }
+            if (key != Keys.Enter) return false;
+            if (Example && demo.Preview == 3 && !Solved && !ExampleRevealFlow.HasTypedAnswer(edit.Text))
+            {
+                status.Text = "留空时按 " + KeyName(options.exampleHintKey) + " 看提示，填好后按 Enter 提交。";
+                return true;
+            }
+            Primary();
+            return true;
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
-            if (keyData == masteryShortcut)
-            {
-                SkipSucceeded = true;
-                DialogResult = DialogResult.OK;
-                Close();
-                return true;
-            }
-            return base.ProcessCmdKey(ref msg, keyData);
+            if (keyData == Keys.Enter && ActiveControl is GuideButton && ActiveControl != next)
+                return base.ProcessCmdKey(ref msg, keyData);
+            return HandleKey(keyData) || base.ProcessCmdKey(ref msg, keyData);
         }
 
-        protected override void Dispose(bool disposing)
+        protected override void OnMouseWheel(MouseEventArgs e)
         {
-            if (disposing && returnTimer != null)
+            base.OnMouseWheel(e);
+            if (index != 0 || ModeStep == null) return;
+            if (Math.Sign(wheelRemainder) != Math.Sign(e.Delta)) wheelRemainder = 0;
+            wheelRemainder += e.Delta;
+            int stepSize = SystemInformation.MouseWheelScrollDelta;
+            while (Math.Abs(wheelRemainder) >= stepSize)
             {
-                returnTimer.Stop(); returnTimer.Dispose(); returnTimer = null;
+                int direction = Math.Sign(wheelRemainder);
+                wheelRemainder -= direction * stepSize;
+                ModeStep(-direction);
             }
-            base.Dispose(disposing);
         }
-    }
 
-    internal sealed class OnboardingSkipSuccessForm : Form
-    {
-        private readonly Label heading;
-        private readonly Label body;
-        private readonly System.Windows.Forms.Timer animation;
-        private int frame;
-
-        public OnboardingSkipSuccessForm(bool replay)
+        protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            ModernUI.ApplyAppIcon(this);
-            Text = "验证成功";
-            StartPosition = FormStartPosition.CenterParent;
-            FormBorderStyle = FormBorderStyle.FixedDialog;
-            MinimizeBox = false;
-            MaximizeBox = false;
-            ShowInTaskbar = false;
-            ClientSize = new Size(580, 390);
-            BackColor = Theme.Background;
-            ForeColor = Theme.Text;
-            Font = Theme.UiFont;
-            DoubleBuffered = true;
-
-            heading = new Label {
-                Text = "跳过验证成功",
-                Location = new Point(42, 166), Size = new Size(496, 52),
-                Font = new Font("Microsoft YaHei UI", 20f, FontStyle.Bold),
-                TextAlign = ContentAlignment.MiddleCenter,
-                BackColor = Color.Transparent };
-            body = new Label {
-                Text = replay
-                    ? "恭喜，你已经掌握了“斩”操作。\n本次新手引导回放已结束。"
-                    : "恭喜，你已经掌握了“斩”操作。\n新手引导已成功跳过。",
-                Location = new Point(54, 226), Size = new Size(472, 64),
-                Font = new Font("Microsoft YaHei UI", 11.5f, FontStyle.Regular),
-                ForeColor = Theme.MutedText,
-                TextAlign = ContentAlignment.MiddleCenter,
-                BackColor = Color.Transparent };
-            Button finish = new ModernButton {
-                Text = "完成", Location = new Point(200, 310),
-                Width = 180, Height = 46, Primary = true };
-            finish.Click += delegate { DialogResult = DialogResult.OK; Close(); };
-            Controls.Add(heading);
-            Controls.Add(body);
-            Controls.Add(finish);
-            AcceptButton = finish;
-            Theme.Apply(this);
-            heading.Font = new Font("Microsoft YaHei UI", 20f, FontStyle.Bold);
-            heading.BackColor = Color.Transparent;
-            body.Font = new Font("Microsoft YaHei UI", 11.5f, FontStyle.Regular);
-            body.ForeColor = Theme.MutedText;
-            body.BackColor = Color.Transparent;
-
-            animation = new System.Windows.Forms.Timer { Interval = 24 };
-            animation.Tick += delegate
+            if (e.CloseReason == CloseReason.UserClosing && Navigate != null)
             {
-                frame++;
-                if (Opacity < 1d) Opacity = Math.Min(1d, Opacity + .12d);
-                Invalidate(new Rectangle(180, 22, 220, 140));
-                if (frame >= 42) animation.Stop();
-            };
-            Shown += delegate { Opacity = .18d; frame = 0; animation.Start(); };
+                e.Cancel = true;
+                Send(GuideAction.Later);
+            }
+            base.OnFormClosing(e);
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Point center = new Point(ClientSize.Width / 2, 92);
-            float phase = Math.Min(1f, frame / 30f);
-            for (int index = 0; index < 3; index++)
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var frame = ModernUI.Round(new Rectangle(1, 1, Width - 3, Height - 3), P(20)))
+            using (var pen = new Pen(GuideColors.Border, Math.Max(1f, scale)))
+                g.DrawPath(pen, frame);
+            float width = (BodyWidth - 6f * (count - 1)) / count;
+            for (int i = 0; i < count; ++i)
             {
-                float local = Math.Max(0f, Math.Min(1f, phase - index * .16f));
-                int radius = 31 + (int)(local * 30f) + index * 9;
-                int alpha = Math.Max(0, 105 - (int)(local * 82f) - index * 20);
-                using (Pen glow = new Pen(Color.FromArgb(alpha, Color.White), 2f))
-                    e.Graphics.DrawEllipse(glow, center.X - radius, center.Y - radius,
-                        radius * 2, radius * 2);
+                var box = new Rectangle(P(MarginX + i * (width + 6)), P(55), P(width), P(4));
+                using (var track = ModernUI.Round(box, P(2)))
+                using (var fill = new SolidBrush(i <= index ? GuideColors.Accent : GuideColors.Border))
+                    g.FillPath(fill, track);
             }
-            using (Pen circle = new Pen(Color.White, 3f))
-                e.Graphics.DrawEllipse(circle, center.X - 31, center.Y - 31, 62, 62);
-            using (Pen check = new Pen(Color.White, 5f))
-            {
-                check.StartCap = LineCap.Round;
-                check.EndCap = LineCap.Round;
-                e.Graphics.DrawLines(check, new[] {
-                    new Point(center.X - 15, center.Y),
-                    new Point(center.X - 3, center.Y + 12),
-                    new Point(center.X + 18, center.Y - 13) });
-            }
+            using (var pen = new Pen(GuideColors.Border))
+                g.DrawLine(pen, P(MarginX), P(HeightUnits - 82), Width - P(MarginX), P(HeightUnits - 82));
+        }
+
+        // Choose a side before scaling. Clamping both axes inside that region
+        // keeps the keyboard controls and the highlighted target visible.
+        internal void PlaceNear(Rectangle target, Rectangle working, float dpiScale)
+        {
+            int gap = Math.Max(12, (int)(16 * dpiScale));
+            working.Inflate(-gap, -gap);
+            Rectangle[] zones = target.IsEmpty ? new[] { working } : new[] {
+                Rectangle.FromLTRB(target.Right + gap, working.Top, working.Right, working.Bottom),
+                Rectangle.FromLTRB(working.Left, working.Top, target.Left - gap, working.Bottom),
+                Rectangle.FromLTRB(working.Left, target.Bottom + gap, working.Right, working.Bottom),
+                Rectangle.FromLTRB(working.Left, working.Top, working.Right, target.Top - gap)
+            };
+            Func<Rectangle, float> fit = area => Math.Min((float)area.Width / BaseWidth,
+                (float)area.Height / HeightUnits);
+            Rectangle zone = zones.OrderByDescending(fit).First();
+            float effective = Math.Max(.6f, Math.Min(dpiScale, fit(zone)));
+            if (Math.Abs(scale - effective) > .001f) Compose(effective);
+            int x = zone.Left + (zone.Width - Width) / 2;
+            int center = target.IsEmpty ? zone.Top + zone.Height / 2 : target.Top + target.Height / 2;
+            int y = Math.Max(zone.Top, Math.Min(zone.Bottom - Height, center - Height / 2));
+            Location = new Point(x, y);
         }
 
         internal bool HasClippedTextForTests()
         {
-            Size headingSize = TextRenderer.MeasureText(heading.Text, heading.Font,
-                heading.ClientSize, TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-            Size bodySize = TextRenderer.MeasureText(body.Text, body.Font,
-                body.ClientSize, TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl
-                | TextFormatFlags.NoPadding);
-            return headingSize.Width > heading.ClientSize.Width
-                || headingSize.Height > heading.ClientSize.Height
-                || bodySize.Width > body.ClientSize.Width
-                || bodySize.Height > body.ClientSize.Height;
+            return IsClipped(this);
+        }
+
+        private static bool IsClipped(Control parent)
+        {
+            foreach (Control child in parent.Controls)
+            {
+                if (child.Left < 0 || child.Top < 0 || child.Right > parent.ClientSize.Width + 1 ||
+                    child.Bottom > parent.ClientSize.Height + 1) return true;
+                if ((child is Label || child is Button) && child.Text.Length != 0)
+                {
+                    var flags = TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding |
+                        (child is Button ? TextFormatFlags.SingleLine : TextFormatFlags.WordBreak);
+                    Size need = TextRenderer.MeasureText(child.Text, child.Font,
+                        new Size(child.ClientSize.Width, int.MaxValue), flags);
+                    if (need.Height > child.ClientSize.Height + 2 || need.Width > child.ClientSize.Width + 2)
+                        return true;
+                }
+                if (IsClipped(child)) return true;
+            }
+            return false;
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing && animation != null)
-            {
-                animation.Stop();
-                animation.Dispose();
-            }
             base.Dispose(disposing);
+            if (!disposing) return;
+            foreach (var font in ownedFonts) font.Dispose();
+            ownedFonts.Clear();
         }
     }
 
@@ -1390,7 +1118,7 @@ namespace EnglishDictationTool
                 FlowDirection = FlowDirection.RightToLeft, WrapContents = false,
                 BackColor = Theme.Background, Padding = new Padding(0, 6, 0, 0) };
             Button close = new ModernButton { Text = "关闭", Width = 110, Height = 42 };
-            Button replay = new ModernButton { Text = "新手引导与功能导览",
+            Button replay = new ModernButton { Text = "回放新手教程",
                 Width = 240, Height = 42, Primary = true };
             close.Click += delegate { Close(); };
             replay.Click += delegate

@@ -43,19 +43,19 @@ namespace EnglishDictationTool
             ResizeRedraw = true;
             var plan = SmartReview.Build(study, practice, notebooks, loader, DateTime.Now);
             AddLink("智能复习", plan.DueWords > 0 ? "有 " + plan.DueWords + " 个词建议今天复习" :
-                "今天暂无到期词，可查看计划", RewardVisuals.Gold, delegate
+                "今天暂无到期词，可查看计划", RewardVisuals.Goal, delegate
             {
                 Kind = "adaptive";
                 if (plan.Today != StudyStore.StudyDay(DateTime.Now))
                     plan = SmartReview.Build(this.study, this.practice, this.notebooks, this.loader, DateTime.Now);
                 SmartReview.Show(this, plan, SelectDrill);
             });
-            AddLink("拼写复盘", "查错因，选择要巩固的词", RewardVisuals.Mint, delegate
+            AddLink("拼写复盘", "查错因，选择要巩固的词", RewardVisuals.Accent, delegate
             {
                 Kind = "coach";
                 SpellingCoach.Show(this, this.study, this.practice, this.notebooks, this.loader, SelectDrill);
             });
-            AddLink("学习足迹与目标", "12 周热力图、目标与备考计划", Color.FromArgb(120,206,255), delegate
+            AddLink("学习足迹与目标", "12 周热力图、目标与备考计划", RewardVisuals.Goal, delegate
             {
                 using (var insights = new ProgressReviewForm(this.study, this.loader, ledger))
                     if (insights.ShowDialog(this) == DialogResult.OK)
@@ -64,11 +64,11 @@ namespace EnglishDictationTool
                         Invalidate();
                     }
             });
-            AddLink("学习统计", "查看学习记录和历史列表", Color.FromArgb(163, 184, 255), delegate
+            AddLink("学习统计", "查看学习记录和历史列表", RewardVisuals.Accent, delegate
             {
                 using (var stats = new StatisticsForm(this.study, this.practice, this.appearance)) stats.ShowDialog(this);
             });
-            AddLink("自建词库", "导入、检查和导出词书", Color.FromArgb(213, 179, 253), delegate
+            AddLink("自建词库", "导入、检查和导出词书", RewardVisuals.Accent, delegate
             {
                 if (!WordbookStudio.Show(this, this.loader, this.loader.DataDirectory)) return;
                 LibraryChanged = true;
@@ -81,7 +81,7 @@ namespace EnglishDictationTool
                 int total = ongoing.engine.deck.Count;
                 int number = Math.Min(total, ongoing.engine.currentIndex + 1);
                 AddLink("继续" + FreePracticeForm.Module(ongoing.kind),
-                    "第 " + number + " 题，共 " + total + " 题", RewardVisuals.Mint, delegate
+                    "第 " + number + " 题，共 " + total + " 题", RewardVisuals.Accent, delegate
                     {
                         Kind = "resume";
                         DialogResult = DialogResult.OK;
@@ -140,7 +140,7 @@ namespace EnglishDictationTool
             int h = ContentHeight;
             float scale = Math.Min(1f, Math.Max(.78f, width / 600f));
             Color muted = RewardVisuals.Subtle;
-            Color accent = today.Reached ? RewardVisuals.Gold : RewardVisuals.Mint;
+            Color accent = today.Reached ? RewardVisuals.Goal : RewardVisuals.Accent;
             RewardVisuals.DrawText(g, "学习中心", new Rectangle(pad, 8, width, top - 16),
                 35 * scale, Theme.Text, true, TextFormatFlags.Left);
             RewardVisuals.DrawText(g, today.Day.ToString("yyyy 年 M 月 d 日") + "     ·     每天 04:01 更新",
@@ -168,7 +168,7 @@ namespace EnglishDictationTool
             {
                 int x = left + slot * i;
                 int bar = Math.Max(3, (int)(h * .225 * counts[i] / high));
-                var color = i == 6 ? accent : Color.FromArgb(87, 124, 143);
+                var color = i == 6 ? accent : UiPalette.Current.Soft;
                 RewardVisuals.Fill(g, new Rectangle(x + slot / 4, bottom - bar, slot / 2, bar), 7, color);
                 RewardVisuals.DrawText(g, counts[i].ToString(), new Rectangle(x, bottom - bar - 26, slot, 24),
                     15 * scale, i == 6 ? accent : Theme.Text, true);

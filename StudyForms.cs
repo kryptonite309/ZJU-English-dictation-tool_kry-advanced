@@ -283,6 +283,7 @@ namespace EnglishDictationTool
         private readonly Label heading;
         private readonly StyledCanvas display;
         private readonly TextBox answer;
+        private readonly AnswerBar answerBar;
         private readonly Button previous;
         private readonly Button advance;
         private readonly Button master;
@@ -322,6 +323,8 @@ namespace EnglishDictationTool
             if (ExampleRevealFlow.ReadyToSubmit(exampleRevealStage, firstLetter)) return;
             exampleRevealStage = ExampleRevealFlow.NextStage(exampleRevealStage, firstLetter);
             ShowStep();
+            if (ExampleRevealFlow.ShowsMeaning(exampleRevealStage, firstLetter)) display.ScrollToBottom();
+            else display.KeepScrollPosition();
         }
 
         public StudySessionForm(StudyStore study, NotebookStore notebookStore,
@@ -349,7 +352,7 @@ namespace EnglishDictationTool
                 exampleRevealStage = restored.pausedRevealStage;
                 isPaused = restored.paused;
             }
-            Text = "每日学习";
+            Text = UpdateService.IsolatedPreview ? "每日学习  " + UpdateService.DisplayVersion : "每日学习";
             StartPosition = FormStartPosition.CenterParent;
             ClientSize = ModernUI.FitWindow(1280, 820);
             MinimumSize = new Size(1000, 650);
@@ -375,20 +378,9 @@ namespace EnglishDictationTool
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 64));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 62));
             Controls.Add(layout);
-            ModernCard headingCard = new ModernCard { Dock = DockStyle.Fill,
-                Margin = new Padding(0, 0, 0, 12), Padding = new Padding(22, 8, 20, 8) };
-            TableLayoutPanel headingLayout = new TableLayoutPanel { Dock = DockStyle.Fill,
-                ColumnCount = 2, RowCount = 1, BackColor = Color.Transparent };
-            headingLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            headingLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 280));
-            heading = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
-                Font = new Font("Segoe UI", 13, FontStyle.Bold) };
-            timerLabel = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleRight,
-                Font = new Font("Segoe UI", 14, FontStyle.Bold), ForeColor = Theme.Text };
-            headingLayout.Controls.Add(heading, 0, 0);
-            headingLayout.Controls.Add(timerLabel, 1, 0);
-            headingCard.Controls.Add(headingLayout);
-            layout.Controls.Add(headingCard, 0, 0);
+            heading = new Label();
+            timerLabel = new Label();
+            layout.Controls.Add(PracticeHeader.Build(heading, timerLabel), 0, 0);
             ModernCard displayCard = new ModernCard { Dock = DockStyle.Fill,
                 Padding = new Padding(14), Margin = new Padding(0, 0, 0, 10) };
             display = new StyledCanvas { Dock = DockStyle.Fill,
@@ -420,12 +412,8 @@ namespace EnglishDictationTool
                 }
                 else Submit();
             };
-            layout.Controls.Add(answer, 0, 2);
-            TableLayoutPanel actions = new TableLayoutPanel { Dock = DockStyle.Fill,
-                ColumnCount = 8, RowCount = 1, Padding = new Padding(0, 7, 0, 0),
-                BackColor = Theme.Background };
-            for (int column = 0; column < 8; column++)
-                actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 12.5f));
+            answerBar = new AnswerBar(answer) { Margin = new Padding(0, 0, 0, 6) };
+            layout.Controls.Add(answerBar, 0, 2);
             previous = ActionButton("上一页", delegate { Previous(); });
             advance = ActionButton("下一步", delegate { AdvanceOrExample(); });
             master = ActionButton("斩当前词", delegate { Master(); });
@@ -437,29 +425,20 @@ namespace EnglishDictationTool
             replay = ActionButton("重播单词", delegate { ReplayWord(); });
             pause = ActionButton("暂停", delegate { TogglePause(); });
             favorite = ActionButton("收藏到…", delegate { EditFavoriteFolders(); });
-            actions.Controls.Add(previous, 0, 0);
-            actions.Controls.Add(advance, 1, 0);
-            actions.Controls.Add(master, 2, 0);
-            actions.Controls.Add(undo, 3, 0);
-            actions.Controls.Add(backup, 4, 0);
-            actions.Controls.Add(replay, 5, 0);
-            actions.Controls.Add(pause, 6, 0);
-            actions.Controls.Add(favorite, 7, 0);
+            var actions = new PracticeActions(layout.RowStyles[3],
+                previous, advance, master, undo, backup, replay, pause, favorite);
             layout.Controls.Add(actions, 0, 3);
             progress = new ModernProgressBar { Dock = DockStyle.Fill,
                 Margin = new Padding(0, 6, 0, 0) };
             progress.ResetFeedback(ledger.Snapshot(DateTime.Now));
             layout.Controls.Add(progress, 0, 4);
             Theme.Apply(this);
-            timerLabel.Font = new Font("Segoe UI", 14, FontStyle.Bold);
-            layout.RowStyles[0].Height = Math.Max(92,
-                TextRenderer.MeasureText("本模块用时\r\n00:00:00.000", timerLabel.Font).Height + 44);
+            PracticeHeader.Style(heading, timerLabel, layout.RowStyles[0]);
             display.SetAppearance(appearance, study.Active == null ? "new" : study.Active.kind);
             TextAppearance inputStyle = appearance.Settings.text["normal"];
-            answer.Font = AppearanceStore.CreateFont(inputStyle);
-            answer.ForeColor = Color.FromArgb(inputStyle.color);
-            layout.RowStyles[2].Height = Math.Max(64,
-                TextRenderer.MeasureText("Ag", answer.Font).Height + 24);
+            answerBar.Apply(inputStyle);
+            layout.RowStyles[2].Height = Math.Max(66,
+                TextRenderer.MeasureText("Ag", answer.Font).Height + 30);
             rolloverTimer = new Timer { Interval = 30000 };
             rolloverTimer.Tick += delegate
             {
@@ -643,7 +622,21 @@ namespace EnglishDictationTool
 
         private void ShowStep()
         {
+            var previousWord = shown;
+            var previousTask = stagedTask;
             RenderStep();
+            if (shown != null && !isPaused && feedback == null && quizReviewIndex < 0 &&
+                previewReviewIndex < 0 && (!object.ReferenceEquals(previousWord, shown)
+                || !object.ReferenceEquals(stagedTask, previousTask)))
+                display.EnterQuestion(store.Settings.reduceMotion);
+            if (!answer.Enabled)
+            {
+                if (quizReviewIndex >= 0) answerBar.Resting("只读回看，继续向后翻页", "Enter");
+                else if (feedback != null) answerBar.Resting(advance.Text, "Enter");
+                else if (store.Active == null) answerBar.Resting("查看本轮结算", "Enter");
+                else if (store.Active.phase == "preview")
+                    answerBar.Resting(advance.Text, new KeysConverter().ConvertToString((Keys)store.Settings.previewKey));
+            }
             favorite.Enabled = shown != null && !isPaused && summaryView == null;
             UpdateFavoriteButton();
         }
@@ -734,19 +727,25 @@ namespace EnglishDictationTool
                     return;
                 }
                 shown = item.word; shownMode = "preview";
-                heading.Text = kind + "  " + list.id + "  " + (list.previewCursor + 1) + "/" + list.items.Count;
+                heading.Text = kind + "  ·  单词预习";
                 display.ClearContent();
+                display.Topic("新词预习", (list.previewCursor + 1) + " / " + list.items.Count);
                 display.Add(GameEngine.CleanEnglish(item.word), "word");
                 if (list.previewStage >= 1)
                 {
                     display.AddExample(item.word);
                 }
                 if (list.previewStage >= 2)
+                {
                     display.Add("释义：\n" + PartOfSpeech.DisplayChinese(item.word), "meaning");
+                    display.ScrollToBottom();
+                }
                 answer.Clear(); answer.Enabled = false;
                 previous.Enabled = list.previewCursor > 0;
                 advance.Enabled = true;
-                advance.Text = list.previewStage == 2 ? "下一个词" : "显示下一层";
+                advance.Text = list.previewStage == 2
+                    ? (list.previewCursor + 1 < list.items.Count ? "下一个词" : "开始作答")
+                    : list.previewStage == 0 ? "查看例句" : "查看释义";
                 display.Focus();
                 master.Enabled = true;
                 undo.Enabled = store.UndoCount > 0;
@@ -794,30 +793,31 @@ namespace EnglishDictationTool
             }
             shown = task.word; shownMode = task.mode;
             replay.Enabled = pronunciationSettings.enabled;
-            heading.Text = kind + "  " + list.id + "  " +
-                Math.Min(list.taskCursor + 1, list.tasks.Count) + "/" + list.tasks.Count
-                + (task.replay ? "  错题复现" : "");
+            heading.Text = kind + (task.replay ? "  ·  错题复现" : "  ·  默写");
             display.ClearContent();
+            display.Topic(task.mode == "example" ? "例句填空" : task.mode == "dictation" ? "听写" : "看释义拼写",
+                Math.Min(list.taskCursor + 1, list.tasks.Count) + " / " + list.tasks.Count, task.replay);
             if (task.mode == "example")
             {
                 bool firstLetter = store.Settings.exampleFirstLetterHints;
                 string prompt = RenderExamplePrompt(task,
                     ExampleRevealFlow.ShowsFirstLetter(exampleRevealStage, firstLetter));
-                display.Add("例句填空：\n\n" + prompt, "example");
+                display.Add(prompt, "example");
                 if (ExampleRevealFlow.ShowsMeaning(exampleRevealStage, firstLetter))
                     display.Add("中文释义：\n" + GameEngine.ChineseHint(task.word), "meaning");
-                display.Add("按 " + new KeysConverter().ConvertToString((Keys)store.Settings.exampleHintKey)
+                display.AddHint("按 " + new KeysConverter().ConvertToString((Keys)store.Settings.exampleHintKey)
                     + (ExampleRevealFlow.ReadyToSubmit(exampleRevealStage, firstLetter)
                         ? " 提交答案。" : ExampleRevealFlow.ShowsFirstLetter(
                             ExampleRevealFlow.NextStage(exampleRevealStage, firstLetter), firstLetter)
                             && !ExampleRevealFlow.ShowsMeaning(
                                 ExampleRevealFlow.NextStage(exampleRevealStage, firstLetter), firstLetter)
-                            ? " 显示首字母提示。" : " 显示中文释义。"), "normal");
+                            ? " 显示首字母提示。" : " 显示中文释义。"));
             }
             else if (task.mode == "dictation")
             {
-                display.Add("听写：请听发音后输入英文。", "normal");
-                display.Add("可点击“重播单词”或使用朗读快捷键再次播放。", "normal");
+                display.Add("听发音，写出英文", "normal");
+                display.AddHint("按 " + new KeysConverter().ConvertToString((Keys)pronunciationSettings.replayKey)
+                    + " 重播单词");
                 if (exampleRevealStage > 0 && store.Settings.dictationMeaningHint)
                     display.Add("中文释义：\n" + PartOfSpeech.DisplayChinese(task.word), "meaning");
                 else if (store.Settings.dictationMeaningHint)
@@ -834,7 +834,6 @@ namespace EnglishDictationTool
             }
             else
             {
-                display.Add("请根据释义拼写英文：", "normal");
                 display.Add(PartOfSpeech.DisplayChinese(task.word), "meaning");
                 if (list.kind == "problem_review" && notebooks.ReviewFirstLetter
                     && GameEngine.CleanEnglish(task.word).Length > 0)
@@ -843,8 +842,8 @@ namespace EnglishDictationTool
             if (missingExamples > 0)
                 Append("\n该单词暂时没有例句（已跳过 " + missingExamples + " 题）", Theme.Text);
             answer.Enabled = true;
-            answer.SelectionStart = answer.TextLength;
-            answer.Focus();
+            if (answer.SelectionStart != answer.TextLength) answer.SelectionStart = answer.TextLength;
+            if (!answer.Focused) answer.Focus();
             previous.Enabled = list.history != null && list.history.Count > 0;
             advance.Enabled = task.mode == "example"
                 || (task.mode == "dictation" && store.Settings.dictationMeaningHint
@@ -950,6 +949,7 @@ namespace EnglishDictationTool
                 || ExampleRevealFlow.HasTypedAnswer(answer.Text)) return;
             exampleRevealStage = 1;
             ShowStep();
+            display.ScrollToBottom();
         }
 
         private void AdvanceExampleOrSubmit()
@@ -963,6 +963,8 @@ namespace EnglishDictationTool
             }
             exampleRevealStage = ExampleRevealFlow.NextStage(exampleRevealStage, firstLetter);
             ShowStep();
+            if (ExampleRevealFlow.ShowsMeaning(exampleRevealStage, firstLetter)) display.ScrollToBottom();
+            else display.KeepScrollPosition();
         }
 
         private string NextExampleActionText()
@@ -1064,7 +1066,6 @@ namespace EnglishDictationTool
             string entered = answer.Text;
             WordEntry answeredWord = shown;
             StudyTask answeredTask = store.CurrentTask();
-            List<string> accepted = store.AcceptedAnswersForTask(answeredTask);
             DateTime answeredAt = DateTime.Now;
             GoalProgress prior = ledger.Snapshot(answeredAt);
             try
@@ -1074,10 +1075,8 @@ namespace EnglishDictationTool
                 {
                     learningTimer.Checkpoint();
                     result = store.Submit(entered, answeredAt);
-                    feedback = result.Correct ? null : new AnswerFeedback { word = answeredWord,
-                        input = entered, answer = result.CorrectAnswer, mode = answeredTask.mode,
-                        comparedWith = SpellingDifference.ClosestExpected(entered, accepted),
-                        correct = false, difference = SpellingDifference.Report(entered, accepted) };
+                    feedback = result.Correct ? null : AnswerFeedback.Create(answeredWord, entered,
+                        answeredTask.mode, result, store.AcceptedAnswersForTask(answeredTask));
                     OpenedList.feedback = feedback;
                     if (store.Active == null) learningTimer.StopAndCommit();
                 });
@@ -1091,7 +1090,6 @@ namespace EnglishDictationTool
                     ShowStep();
                     return;
                 }
-                progress.ResetFeedback(ledger.Snapshot(answeredAt));
                 ShowFeedback();
                 if (!result.Correct) SpeakShownWord();
                 if (result.MovedToErrorProne) Append("已达到门槛，移入易错本。", Theme.Text);
@@ -1133,7 +1131,8 @@ namespace EnglishDictationTool
         private void ShowFeedback()
         {
             shown = feedback.word; shownMode = "feedback";
-            heading.Text = feedback.correct ? "回答正确" : "回答错误";
+            heading.Text = feedback.correct ? "回答正确" : "看看差在哪里";
+            if (!feedback.correct) progress.ShowIncorrect(ledger.Snapshot(DateTime.Now));
             feedback.Render(display, appearance);
             answer.Clear(); answer.Enabled = false;
             previous.Enabled = false; master.Enabled = false;
@@ -1141,7 +1140,7 @@ namespace EnglishDictationTool
             undo.Enabled = store.UndoCount > 0;
             advance.Enabled = true;
             advance.Text = store.Active == null ? "查看结算" : "下一题";
-            display.Add(store.Active == null ? "本轮已完成，按 Enter 查看结算。" : "按 Enter 继续下一题。", "normal");
+            answerBar.Resting(store.Active == null ? "查看本轮结算" : "继续下一题", "Enter");
             UpdateProgress(OpenedList);
             advance.Focus();
         }
@@ -1150,6 +1149,7 @@ namespace EnglishDictationTool
         {
             pronouncer.Stop();
             feedback = null;
+            progress.ResetFeedback(ledger.Snapshot(DateTime.Now));
             if (OpenedList != null) { OpenedList.feedback = null; store.SaveList(OpenedList); }
             if (store.Active == null) ShowSummary(); else ShowStep();
         }

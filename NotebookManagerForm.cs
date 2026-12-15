@@ -162,6 +162,11 @@ namespace EnglishDictationTool
             RefreshWords(null);
         }
 
+        internal void ShowRecent()
+        {
+            filter.SelectedItem = "最近 5 次操作";
+        }
+
         internal static List<WordEntry> LoadAllWords(DataLoader loader, NotebookStore notebooks)
         {
             List<WordEntry> items = new List<WordEntry>();

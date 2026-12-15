@@ -437,8 +437,8 @@ namespace EnglishDictationTool
 
         // The shared ModernButton opts out of focus. These use the same palette
         // and rounded edges while retaining the standard Tab/Enter/Space behavior.
-        private static readonly Color Mint = Color.FromArgb(117, 225, 193);
-        private static readonly Color Amber = Color.FromArgb(251, 193, 107);
+        private static Color Accent { get { return UiPalette.Current.Accent; } }
+        private static Color Warning { get { return UiPalette.Current.Warning; } }
 
         private sealed class ReviewButton : Button
         {
@@ -464,12 +464,13 @@ namespace EnglishDictationTool
             protected override void OnPaint(PaintEventArgs e)
             {
                 var window = (ReviewDialog)Parent;
-                Color fill = Primary && Enabled ? Mint : Selected ? Color.FromArgb(28, 62, 56) : ModernUI.CardRaised;
-                Color ink = !Enabled ? Theme.MutedText : Primary ? Theme.Background : Selected ? Mint : Theme.Text;
+                Color fill = Primary && Enabled ? Accent : Selected ? UiPalette.Current.AccentSoft : ModernUI.CardRaised;
+                Color ink = !Enabled ? Theme.MutedText : Primary ? UiPalette.Current.OnAccent : Selected ? Accent : Theme.Text;
                 e.Graphics.Clear(BackColor);
-                if (hover && Enabled) fill = ModernUI.Blend(fill, Color.White, .09f);
+                if (hover && Enabled) fill = ModernUI.Blend(fill, ink, .09f);
                 Rectangle bounds = Rectangle.Inflate(ClientRectangle, -1, -1);
-                Box(e.Graphics, bounds, window.Px(10), fill, Focused ? Theme.Text : fill);
+                Box(e.Graphics, bounds, window.Px(10), fill, Focused ? ink : Selected ? Accent : fill);
+                if (Focused && Primary) ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(bounds, -4, -4), ink, fill);
                 window.TextLine(e.Graphics, Text, bounds, ink, Primary ? 15 : 14, Selected || Primary, TextFormatFlags.HorizontalCenter);
             }
         }
@@ -750,9 +751,9 @@ namespace EnglishDictationTool
                 Rectangle r = e.Bounds;
                 using (var fill = new SolidBrush(ModernUI.Card)) e.Graphics.FillRectangle(fill, r);
                 if (active) Box(e.Graphics, Rectangle.Inflate(r, -1, -1), Px(10),
-                    Color.FromArgb(32, 45, 48), queue.Focused ? Color.FromArgb(56, 101, 92) : Theme.Border);
+                    UiPalette.Current.AccentSoft, queue.Focused ? Accent : Theme.Border);
                 TextLine(e.Graphics, (e.Index + 1).ToString("00"),
-                    new Rectangle(Px(6), r.Y, Px(42), r.Height), taken ? Mint : ModernUI.MutedSoft,
+                    new Rectangle(Px(6), r.Y, Px(42), r.Height), taken ? Accent : ModernUI.MutedSoft,
                     13, true, TextFormatFlags.HorizontalCenter);
                 int centre = r.Top + r.Height / 2;
                 int width = r.Width - Px(164);
@@ -761,8 +762,8 @@ namespace EnglishDictationTool
                 TextLine(e.Graphics, item.Reason,
                     new Rectangle(Px(54), centre + Px(1), width, Px(21)), Theme.MutedText, 13);
                 TextLine(e.Graphics, When(item.Due), new Rectangle(r.Right - Px(110), r.Y, Px(96), r.Height),
-                    item.Pending != 0 ? Amber : item.Due <= plan.Today ? Mint : Theme.MutedText,
-                    14, false, TextFormatFlags.Right);
+                    item.Pending != 0 ? Warning : item.Due <= plan.Today ? Accent : Theme.MutedText,
+                    14, item.Pending != 0, TextFormatFlags.Right);
             }
 
             protected override void OnPaint(PaintEventArgs e)
@@ -775,9 +776,9 @@ namespace EnglishDictationTool
                 TextLine(g, plan.Today.ToString("yyyy 年 M 月 d 日") + "   ·   每天 04:01 换日",
                     new Rectangle(pad, Px(52), Px(350), Px(22)), Theme.MutedText, 13);
                 TextLine(g, "已到期  " + due + "  词",
-                    new Rectangle(right.Right - Px(365), Px(18), Px(193), Px(47)), Mint, 18, true, TextFormatFlags.Right);
+                    new Rectangle(right.Right - Px(365), Px(18), Px(193), Px(47)), Accent, 18, true, TextFormatFlags.Right);
                 TextLine(g, "待订正  " + pending + "  词",
-                    new Rectangle(right.Right - Px(171), Px(18), Px(171), Px(47)), Amber, 18, true, TextFormatFlags.Right);
+                    new Rectangle(right.Right - Px(171), Px(18), Px(171), Px(47)), Warning, 18, true, TextFormatFlags.Right);
 
                 Box(g, left, Px(16), ModernUI.Card, Theme.Border);
                 Box(g, right, Px(16), ModernUI.Card, Theme.Border);
@@ -817,7 +818,7 @@ namespace EnglishDictationTool
                 }
                 int centre = left.Top + left.Height / 2;
                 TextLine(g, title, new Rectangle(left.Left, centre - Px(28), left.Width, Px(32)),
-                    Mint, 18, true, TextFormatFlags.HorizontalCenter);
+                    Accent, 18, true, TextFormatFlags.HorizontalCenter);
                 TextLine(g, hint, new Rectangle(left.Left, centre + Px(10), left.Width, Px(27)),
                     Theme.MutedText, 14, false, TextFormatFlags.HorizontalCenter);
             }
@@ -829,7 +830,7 @@ namespace EnglishDictationTool
 
             private void DrawRules(Graphics g)
             {
-                TextLine(g, "计算规则", Line(10, 34), Mint, 15, true);
+                TextLine(g, "计算规则", Line(10, 34), Accent, 15, true);
                 string days = string.Join("、", plan.Steps.Take(5)) + (plan.Steps.Length > 5 ? "…" : "");
                 string[] lines = {
                     "只读本机的日常学习和练习记录。",
@@ -846,7 +847,7 @@ namespace EnglishDictationTool
                 int line = Math.Min(Px(39), (right.Height - Px(62)) / lines.Length);
                 for (int i = 0; i < lines.Length; i++)
                     TextLine(g, lines[i], new Rectangle(right.X + Px(20), right.Y + Px(50) + i * line,
-                        right.Width - Px(40), line), i == 5 ? Mint : i == 2 ? Amber : Theme.MutedText,
+                        right.Width - Px(40), line), i == 5 ? Accent : i == 2 ? Warning : Theme.MutedText,
                         right.Width < Px(330) ? 13 : 14);
             }
 
@@ -854,7 +855,7 @@ namespace EnglishDictationTool
             {
                 bool tight = right.Height < Px(345);
                 bool open = item.Pending != 0;
-                Color accent = open ? Amber : Mint;
+                Color accent = open ? Warning : Accent;
                 TextLine(g, "复习依据", Line(10, 34), Theme.MutedText, 14);
                 TextLine(g, GameEngine.CleanEnglish(item.Word), Line(tight ? 47 : 60, 36), Theme.Text, 23, true);
                 string gloss = PartOfSpeech.DisplayChinese(item.Word).Replace('\n', ' ').Replace('\r', ' ');

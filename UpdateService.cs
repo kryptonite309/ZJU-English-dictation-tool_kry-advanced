@@ -47,8 +47,16 @@ namespace EnglishDictationTool
 
     internal sealed class UpdateService
     {
-        public const string CurrentVersion = "2.0.0";
+        public const string CurrentVersion = "2.1.0";
+#if ISOLATED_PREVIEW
+        public static readonly bool IsolatedPreview = true;
+        public const string ProductVersion = CurrentVersion + "-preview.1";
+        public const string DisplayVersion = "v" + CurrentVersion + " 体验版 · 独立存档";
+#else
+        public static readonly bool IsolatedPreview = false;
+        public const string ProductVersion = CurrentVersion;
         public const string DisplayVersion = "v" + CurrentVersion;
+#endif
         private const string ReleasesApi = "https://api.github.com/repos/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/latest";
         private readonly string root;
         private readonly BackupService backups;
@@ -58,7 +66,7 @@ namespace EnglishDictationTool
 
         public void CheckAsync(Form owner, bool silentNetworkErrors)
         {
-            if (File.Exists(Path.Combine(root, "isolated-build.txt"))) return;
+            if (IsolatedPreview || File.Exists(Path.Combine(root, "isolated-build.txt"))) return;
             ThreadPool.QueueUserWorkItem(delegate
             {
                 ReleaseUpdate update = null;

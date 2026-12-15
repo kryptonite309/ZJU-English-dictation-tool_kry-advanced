@@ -105,8 +105,9 @@ namespace EnglishDictationTool
         {
             base.OnPaint(e);
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Rectangle plot = new Rectangle(58, 24, Math.Max(10, Width - 86), Math.Max(10, Height - 64));
-            using (Pen grid = new Pen(Color.FromArgb(65, 76, 92)))
+            int legendHeight = Math.Max(28, Theme.UiFont.Height + 4);
+            Rectangle plot = new Rectangle(58, 24, Math.Max(10, Width - 86), Math.Max(10, Height - 36 - legendHeight));
+            using (Pen grid = new Pen(UiPalette.Current.Track))
                 for (int i = 0; i <= 4; i++) e.Graphics.DrawLine(grid, plot.Left,
                     plot.Top + plot.Height * i / 4, plot.Right, plot.Top + plot.Height * i / 4);
             List<KeyValuePair<DateTime, int[]>> points = data.OrderBy(x => x.Key).TakeLastCompat(30).ToList();
@@ -126,18 +127,36 @@ namespace EnglishDictationTool
                 attempts[i] = new PointF(x, plot.Bottom - plot.Height * points[i].Value[0] / (float)max);
                 correct[i] = new PointF(x, plot.Bottom - plot.Height * points[i].Value[1] / (float)max);
             }
-            if (attempts.Length > 1)
+            int centre = plot.Left + plot.Width / 2, y = plot.Bottom + 8 + legendHeight / 2;
+            DrawSeries(e.Graphics, attempts, false, centre - 68 - Theme.UiFont.Height * 2, y);
+            DrawSeries(e.Graphics, correct, true, centre + 12, y);
+        }
+
+        private void DrawSeries(Graphics g, PointF[] points, bool correct, int x, int y)
+        {
+            var palette = UiPalette.Current;
+            Color color = correct ? palette.Accent : palette.Monochrome ? palette.Muted : palette.Goal;
+            using (Pen line = new Pen(color, 2.5f))
+            using (Brush fill = new SolidBrush(correct ? color : BackColor))
             {
-                using (Pen total = new Pen(Color.FromArgb(115, 190, 255), 3f)) e.Graphics.DrawLines(total, attempts);
-                using (Pen right = new Pen(Color.FromArgb(94, 226, 163), 3f)) e.Graphics.DrawLines(right, correct);
+                if (correct) line.DashStyle = DashStyle.Dash;
+                if (points.Length > 1) g.DrawLines(line, points);
+                g.DrawLine(line, x, y, x + 40, y);
+                // A correct answer dot fits inside the attempts square even when both series coincide.
+                Action<PointF> marker = delegate(PointF p)
+                {
+                    if (correct) g.FillEllipse(fill, p.X - 3, p.Y - 3, 6, 6);
+                    else
+                    {
+                        g.FillRectangle(fill, p.X - 5, p.Y - 5, 10, 10);
+                        g.DrawRectangle(line, p.X - 5, p.Y - 5, 10, 10);
+                    }
+                };
+                foreach (PointF p in points) marker(p);
+                marker(new PointF(x + 20, y));
             }
-            foreach (PointF point in attempts) e.Graphics.FillEllipse(Brushes.LightSkyBlue,
-                point.X - 3, point.Y - 3, 6, 6);
-            foreach (PointF point in correct) e.Graphics.FillEllipse(Brushes.LightGreen,
-                point.X - 3, point.Y - 3, 6, 6);
-            TextRenderer.DrawText(e.Graphics, "蓝色：作答  绿色：正确", Theme.UiFont,
-                new Rectangle(plot.Left, plot.Bottom + 8, plot.Width, 28), Theme.MutedText,
-                TextFormatFlags.HorizontalCenter);
+            TextRenderer.DrawText(g, correct ? "正确" : "作答", Theme.UiFont,
+                new Point(x + 46, y - Theme.UiFont.Height / 2), Theme.Text);
         }
     }
 

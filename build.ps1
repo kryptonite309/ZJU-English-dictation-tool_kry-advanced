@@ -1,7 +1,8 @@
 ﻿param(
     [string]$OutputDirectory = "",
     [switch]$StabilityTests,
-    [switch]$RegressionBuild
+    [switch]$RegressionBuild,
+    [switch]$IsolatedPreview
 )
 
 $ErrorActionPreference = "Stop"
@@ -48,6 +49,7 @@ if ($StabilityTests) {
     $target = @("/target:exe", "/main:EnglishDictationTool.StabilityTests",
         "$sourceDirectory\V134Tests.cs",
         "$sourceDirectory\tests\StabilityTests.cs",
+        "$sourceDirectory\tests\FlowTests.cs",
         "$sourceDirectory\tests\SpellingCoachTests.cs",
         "$sourceDirectory\tests\SmartReviewTests.cs",
         "$sourceDirectory\tests\WordbookStudioTests.cs",
@@ -69,6 +71,10 @@ if ($RegressionBuild) {
         "$sourceDirectory\V136Tests.cs",
         "$sourceDirectory\V137Tests.cs",
         "$sourceDirectory\V140Tests.cs")
+}
+
+if ($IsolatedPreview) {
+    $target += "/define:ISOLATED_PREVIEW"
 }
 
 & $compiler `
@@ -113,6 +119,9 @@ if ($RegressionBuild) {
     "$sourceDirectory\NotebookManagerForm.cs" `
     "$sourceDirectory\FavoriteForms.cs" `
     "$sourceDirectory\StudyStore.cs" `
+    "$sourceDirectory\UiPalette.cs" `
+    "$sourceDirectory\SettingsControls.cs" `
+    "$sourceDirectory\QuestionControls.cs" `
     "$sourceDirectory\Appearance.cs" `
     "$sourceDirectory\AppearanceSettingsForm.cs" `
     "$sourceDirectory\StudyCalendar.cs" `

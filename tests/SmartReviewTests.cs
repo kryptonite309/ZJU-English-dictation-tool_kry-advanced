@@ -16,6 +16,22 @@ namespace EnglishDictationTool
             if (!condition) throw new InvalidOperationException("SmartReview: " + description);
         }
 
+        private static bool EqualState(object first, object second)
+        {
+            var map = first as IDictionary<string, object>;
+            if (map != null)
+            {
+                var other = second as IDictionary<string, object>;
+                return other != null && map.Count == other.Count &&
+                    map.All(pair => other.ContainsKey(pair.Key) && EqualState(pair.Value, other[pair.Key]));
+            }
+            var items = first as object[];
+            if (items == null) return object.Equals(first, second);
+            var values = second as object[];
+            return values != null && items.Length == values.Length
+                && items.Select((item, i) => EqualState(item, values[i])).All(same => same);
+        }
+
         private static WordEntry Word(string name)
         {
             return new WordEntry { english = name, chinese = "合成释义",
@@ -108,9 +124,9 @@ namespace EnglishDictationTool
             }), Encoding.UTF8);
             var practice = new PracticeStore(dir);
             Func<string> state = () => json.Serialize(new { study.Lists, study.Settings, practice.Current,
-                practice.Attempts, records = notebooks.Snapshot() });
+                practice.Attempts, records = json.DeserializeObject(notebooks.Snapshot()) });
             string memory = state();
-            var disk = Directory.GetFiles(dir, "*.json").ToDictionary(x => x, File.ReadAllText);
+            var disk = Directory.GetFiles(dir, "*.json").ToDictionary(x => x, File.ReadAllBytes);
             Func<SmartReview.Plan> build = () => SmartReview.Build(study, practice, notebooks, loader, now);
             var plan = build();
             Func<string, string, SmartReview.Item> row = (key, mode) =>
@@ -140,7 +156,11 @@ namespace EnglishDictationTool
                 plan.Select("example", SmartReview.Filter.Upcoming).Count == 1 &&
                 plan.Select("word", SmartReview.Filter.All).Count == 6, "filter groups");
             row("atlas", "word").Word.chinese = "修改返回副本";
-            Check(memory == state() && disk.All(x => File.ReadAllText(x.Key) == x.Value),
+            // Reflection metadata can be rebuilt in a different property order
+            // after GC. Compare all values and array positions in memory, while
+            // retaining the byte-for-byte disk check below.
+            Check(EqualState(json.DeserializeObject(memory), json.DeserializeObject(state()))
+                && disk.All(x => File.ReadAllBytes(x.Key).SequenceEqual(x.Value)),
                 "building, counting and editing returned copies preserve settings, lists, notebooks and practice");
 
             list.history.Add(Task(atlas, now, true, 0));

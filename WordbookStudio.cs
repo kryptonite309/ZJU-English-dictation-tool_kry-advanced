@@ -733,8 +733,8 @@ namespace EnglishDictationTool
             return result;
         }
 
-        private static readonly Color Mint = Color.FromArgb(121, 224, 193);
-        private static readonly Color Amber = Color.FromArgb(246, 192, 115);
+        private static Color Accent { get { return UiPalette.Current.Accent; } }
+        private static Color Warning { get { return UiPalette.Current.Warning; } }
 
         // ModernButton suppresses focus. These controls keep standard Tab, Space and Enter behavior.
         private sealed class StudioButton : Button
@@ -763,19 +763,19 @@ namespace EnglishDictationTool
                 e.Graphics.Clear(Parent.BackColor);
                 if (Width < 5 || Height < 5) return;
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                Color fill = !Enabled ? Theme.Surface : Primary ? Mint : Selected ?
-                    ModernUI.Blend(Theme.Surface, Mint, .13f) : ModernUI.CardRaised;
-                if (hot && Enabled) fill = ModernUI.Blend(fill, Color.White, .08f);
-                Color ink = !Enabled ? ModernUI.Muted : Primary ? Theme.Background : Selected ? Mint : Theme.Text;
+                Color fill = !Enabled ? Theme.Surface : Primary ? Accent : Selected ?
+                    UiPalette.Current.AccentSoft : ModernUI.CardRaised;
+                Color ink = !Enabled ? ModernUI.Muted : Primary ? UiPalette.Current.OnAccent : Selected ? Accent : Theme.Text;
+                if (hot && Enabled) fill = ModernUI.Blend(fill, ink, .08f);
                 using (GraphicsPath path = ModernUI.Round(new Rectangle(1, 1, Width - 3, Height - 3), Height / 4))
                 using (var brush = new SolidBrush(fill))
-                using (var pen = new Pen(Focused ? (Primary ? Color.White : Mint) :
-                    Selected ? ModernUI.Blend(Theme.Surface, Mint, .42f) : Primary && Enabled ? fill : Theme.Border,
+                using (var pen = new Pen(Focused || Selected ? Accent : Primary && Enabled ? fill : Theme.Border,
                     Focused ? 2f : 1f))
                 {
                     e.Graphics.FillPath(brush, path);
                     e.Graphics.DrawPath(pen, path);
                 }
+                if (Focused && Primary) ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(ClientRectangle, -5, -5), ink, fill);
                 TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, ink,
                     TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter |
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPrefix);
@@ -800,8 +800,8 @@ namespace EnglishDictationTool
                 AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
                 DefaultCellStyle = new DataGridViewCellStyle { BackColor = ModernUI.Card, ForeColor = Theme.Text,
                     Font = Theme.UiFont, Padding = new Padding(8, 0, 4, 0), WrapMode = DataGridViewTriState.False,
-                    SelectionBackColor = ModernUI.Blend(ModernUI.Card, Mint, .12f), SelectionForeColor = Theme.Text };
-                AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(18, 21, 26);
+                    SelectionBackColor = UiPalette.Current.AccentSoft, SelectionForeColor = Theme.Text };
+                AlternatingRowsDefaultCellStyle.BackColor = ModernUI.Blend(Theme.Background, ModernUI.Card, .6f);
                 ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle(DefaultCellStyle) {
                     BackColor = Theme.SurfaceRaised, ForeColor = ModernUI.Muted, SelectionBackColor = Theme.SurfaceRaised,
                     SelectionForeColor = ModernUI.Muted
@@ -901,7 +901,7 @@ namespace EnglishDictationTool
                 units.SelectedIndexChanged += delegate { if (!changing && exporting) LoadExisting(); };
                 status = LabelFor(this, "", Theme.Text);
                 status.Font = emphasis;
-                counts = LabelFor(this, "", Mint);
+                counts = LabelFor(this, "", Accent);
                 toggleIssues = new StudioButton("检查明细", delegate { reviewing = !reviewing; RenderTable(); });
                 table.CellValueNeeded += ProvideCell;
                 table.CurrentCellChanged += delegate { ShowDetails(); };
@@ -1152,7 +1152,7 @@ namespace EnglishDictationTool
                     tips.SetToolTip(fileName, fileName.Text);
                     bool sampleMode = !busy && !exporting && preview == null;
                     status.Text = reviewing ? "检查明细" : sampleMode ? "模板示例" : exporting ? "导出预览" : "导入预览";
-                    counts.ForeColor = preview != null && preview.Skipped > 0 ? Amber : Mint;
+                    counts.ForeColor = preview != null && preview.Skipped > 0 ? Warning : Accent;
                     counts.Text = busy ? "正在检查词条…" : sampleMode ? "示例仅供参考，不会自动导入" :
                         preview == null ? "暂无词条" : exporting ? preview.Words.Count + " 个词条  ·  UTF-8 CSV" :
                         preview.Words.Count + " 个词条     合并 " + preview.Merged +
@@ -1165,10 +1165,10 @@ namespace EnglishDictationTool
                     table.RowTemplate.Height = D(37);
                     table.ColumnHeadersHeight = D(36);
                     table.AddColumn(exporting || sampleMode ? "序号" : "行号", 9, ModernUI.Muted);
-                    table.AddColumn("英文", 22, Mint);
+                    table.AddColumn("英文", 22, Accent);
                     if (reviewing)
                     {
-                        table.AddColumn("处理", 13, Amber);
+                        table.AddColumn("处理", 13, Warning);
                         table.AddColumn("原因", 56, Theme.Text);
                     }
                     else
@@ -1252,7 +1252,7 @@ namespace EnglishDictationTool
                 hint.Text = "Ctrl+Enter 确认保存    ·    不会覆盖已有文件";
                 if (!ready || preview.Skipped > 0)
                 {
-                    hint.ForeColor = Amber;
+                    hint.ForeColor = Warning;
                     hint.Text = !ready ? "没有有效词条，修正源文件后按 F5 重读。" :
                         "将跳过 " + preview.Skipped + " 行。修正源文件后按 F5 重读。";
                 }
@@ -1263,7 +1263,7 @@ namespace EnglishDictationTool
                     {
                         confirm.Enabled = false;
                         hint.Text = ex.Message;
-                        hint.ForeColor = Amber;
+                        hint.ForeColor = Warning;
                     }
                 }
             }

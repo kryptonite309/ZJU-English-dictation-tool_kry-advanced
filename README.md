@@ -1,5 +1,15 @@
 # 大英默写器 KRY 增强版
 
+> 当前分支提供 **v2.1.0-preview.1 本地体验版**。以下下载链接仍是已发布的 v2.0.0。体验版使用独立文件夹，学习记录和备份不会自动写回正式版。详见[开发说明](DEVELOPMENT.md)。
+
+### 体验版快速上手
+
+- 在「设置 → 外观」点选经典黑白、夜蓝、暖杏或薄荷，先看预览，按 Ctrl + S 保存。关闭「显示壁纸和视频背景」可以暂停使用壁纸，原文件和自定义排版保留。
+- 按 Ctrl + F 在设置里搜索「词组」「配色」或「动效」。每天要完成的词数在「每日计划」，词组判定在「答题与归档」。展开「计时与动效」可减少动画。
+- 主页「帮助」提供五步新手教程。演练例句、词组、暂停和收藏时不会改变真实列表或学习统计。
+
+### 正式版下载
+
 **v2.0.0** 面向 Windows x64，支持从新词预习到错题复盘的离线练习。程序使用 C#、Windows Forms、WPF 和系统自带的 .NET Framework 组件。基于 [Lucent-Snow 的 ZJU 大英默写器](https://github.com/Lucent-Snow/ZJU-English-dictation-tool) 开发，与原项目没有官方关联。
 
 [下载完整包](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.0.0/ZJU-English-dictation-tool_kry-advanced-v2.0.0-full.zip) · [下载升级包](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.0.0/ZJU-English-dictation-tool_kry-advanced-v2.0.0-upgrade.zip) · [SHA-256 校验值](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.0.0/SHA256SUMS.txt) · [本版更新](RELEASE_NOTES_v2.0.0.md)

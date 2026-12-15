@@ -56,7 +56,9 @@ namespace EnglishDictationTool
                         "book,书,Read a [[book]].,n.\r\n", new UTF8Encoding(false));
                     var p = new PronunciationStore(root);
                     p.Settings.enabled = false; p.Save(p.Settings);
-                    if (args.Contains("archives")) Archives();
+                    if (args.Contains("flow")) Flow();
+                    else if (args.Contains("palettes")) PalettePreviews();
+                    else if (args.Contains("archives")) Archives();
                     else if (args.Contains("preview")) Preview();
                     else if (args.Contains("phrases")) PhraseTests.Run(Path.Combine(root, "phrases"));
                     else if (args.Contains("bench")) Bench();
@@ -479,7 +481,7 @@ namespace EnglishDictationTool
                 Check(object.ReferenceEquals(player,Field<object>(view,"player")), "unchanged home media reuses decoder");
                 Check(Field<int>(view,"selectedIndex") == 2 && Field<double>(view,"wheelOffset") == 0,
                     "30 wheel events settle on expected mode");
-                Check(Field<StudyModeWheel>(form,"studyModeWheel").SelectedIndex == 2,
+                Check(host.SelectedKey == "problem_review" && Field<string>(view, "heading") == "攻克错词",
                     "visual selection matches invoked action");
                 form.Close();
             }

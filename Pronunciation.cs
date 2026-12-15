@@ -48,8 +48,9 @@ namespace EnglishDictationTool
         {
             Validate(settings);
             string json = new JavaScriptSerializer().Serialize(settings);
-            ProgressFiles.AtomicWrite(path, json);
-            Settings = settings;
+            ProgressFiles.Save(Path.GetDirectoryName(path), this,
+                delegate { ProgressFiles.Stage(path, json); },
+                delegate { Settings = settings; });
         }
 
         private static void Validate(PronunciationSettings settings)
@@ -65,13 +66,12 @@ namespace EnglishDictationTool
     internal sealed class WordPronouncer : IDisposable
     {
         private readonly PronunciationSettings settings;
-        private readonly List<string> englishVoices;
+        private List<string> englishVoices;
         private SpeechSynthesizer synthesizer;
 
         public WordPronouncer(PronunciationSettings pronunciationSettings)
         {
             settings = pronunciationSettings;
-            englishVoices = GetEnglishVoices();
         }
 
         public static List<string> GetEnglishVoices()
@@ -91,6 +91,7 @@ namespace EnglishDictationTool
         {
             error = null;
             if (!settings.enabled) return false;
+            if (englishVoices == null) englishVoices = GetEnglishVoices();
             if (englishVoices.Count == 0)
             {
                 error = "系统没有可用的英语语音；请先在 Windows 中安装英语语音。";
@@ -104,13 +105,13 @@ namespace EnglishDictationTool
                 {
                     synthesizer = new SpeechSynthesizer();
                     synthesizer.SetOutputToDefaultAudioDevice();
+                    string selected = englishVoices.Contains(settings.voice)
+                        ? settings.voice : englishVoices[0];
+                    synthesizer.SelectVoice(selected);
+                    synthesizer.Rate = settings.rate;
+                    synthesizer.Volume = settings.volume;
                 }
-                synthesizer.SpeakAsyncCancelAll();
-                string selected = englishVoices.Contains(settings.voice)
-                    ? settings.voice : englishVoices[0];
-                synthesizer.SelectVoice(selected);
-                synthesizer.Rate = settings.rate;
-                synthesizer.Volume = settings.volume;
+                else synthesizer.SpeakAsyncCancelAll();
                 synthesizer.SpeakAsync(text);
                 return true;
             }

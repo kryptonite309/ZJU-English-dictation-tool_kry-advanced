@@ -7,13 +7,13 @@ namespace EnglishDictationTool
 {
     internal static class ModernUI
     {
-        public static readonly Color Accent = Color.FromArgb(244, 244, 245);
-        public static readonly Color AccentWash = Color.FromArgb(37, 42, 50);
-        public static readonly Color Card = Color.FromArgb(21, 24, 29);
-        public static readonly Color CardRaised = Color.FromArgb(29, 33, 40);
-        public static readonly Color MutedSurface = Color.FromArgb(37, 42, 50);
-        public static readonly Color Muted = Color.FromArgb(161, 161, 170);
-        public static readonly Color MutedSoft = Color.FromArgb(113, 113, 122);
+        public static Color Accent { get { return UiPalette.Current.Accent; } }
+        public static Color AccentWash { get { return UiPalette.Current.AccentSoft; } }
+        public static Color Card { get { return UiPalette.Current.Surface; } }
+        public static Color CardRaised { get { return UiPalette.Current.Raised; } }
+        public static Color MutedSurface { get { return UiPalette.Current.Hover; } }
+        public static Color Muted { get { return UiPalette.Current.Muted; } }
+        public static Color MutedSoft { get { return UiPalette.Current.Soft; } }
 
         public static void ApplyAppIcon(Form form)
         {
@@ -78,6 +78,12 @@ namespace EnglishDictationTool
         private float hoverAmount;
         private float hoverTarget;
         public bool Primary { get { return primary; } set { primary = value; Invalidate(); } }
+        internal Color PrimaryFill { get; set; }
+        internal void AllowKeyboard()
+        {
+            SetStyle(ControlStyles.Selectable, true);
+            TabStop = true;
+        }
         public bool Subtle { get { return subtle; } set { subtle = value; Invalidate(); } }
 
         public ModernButton()
@@ -167,19 +173,21 @@ namespace EnglishDictationTool
             int inset = pressed ? 2 : 1;
             Rectangle rect = new Rectangle(inset, inset - lift,
                 Math.Max(1, Width - inset * 2 - 1), Math.Max(1, Height - inset * 2 - 1));
-            Color fill = primary ? ModernUI.Accent : subtle ? ModernUI.Card : ModernUI.CardRaised;
-            Color hoverFill = primary ? Color.White : ModernUI.MutedSurface;
+            Color primaryColor = PrimaryFill.IsEmpty ? ModernUI.Accent : PrimaryFill;
+            Color fill = primary ? primaryColor : subtle ? ModernUI.Card : ModernUI.CardRaised;
+            Color hoverFill = primary ? ModernUI.Blend(primaryColor, Color.White, .22f) : ModernUI.MutedSurface;
             fill = ModernUI.Blend(fill, hoverFill, hoverAmount);
-            if (pressed) fill = primary ? Color.FromArgb(220, 220, 222) : Color.FromArgb(25, 29, 35);
-            if (!Enabled) fill = Color.FromArgb(33, 37, 43);
+            if (pressed) fill = primary ? ModernUI.Blend(primaryColor, Theme.Background, .12f) : UiPalette.Current.Input;
+            if (!Enabled) fill = UiPalette.Current.Raised;
             using (GraphicsPath path = ModernUI.Round(rect, 14))
             {
                 using (Brush brush = new SolidBrush(fill)) e.Graphics.FillPath(brush, path);
-                using (Pen border = new Pen(primary ? Color.FromArgb(235, 235, 238) : Theme.Border, 1f))
+                bool focused = Focused && ShowFocusCues;
+                using (Pen border = new Pen(focused ? UiPalette.Current.Accent : primary ? primaryColor : Theme.Border, focused ? 2f : 1f))
                     e.Graphics.DrawPath(border, path);
             }
             Color ink = !Enabled ? Theme.MutedText : primary ? Theme.Background : Theme.Text;
-            Rectangle textRect = Rectangle.Inflate(rect, -10, -3);
+            Rectangle textRect = Rectangle.Inflate(rect, Text.Length == 1 ? -2 : -10, -3);
             TextRenderer.DrawText(e.Graphics, Text, Font, textRect, ink,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
                 TextFormatFlags.EndEllipsis);
@@ -214,14 +222,8 @@ namespace EnglishDictationTool
             if (Width < 4 || Height < 4) return;
             using (GraphicsPath path = ModernUI.Round(new Rectangle(1, 1, Width - 3, Height - 3), 22))
             {
-                using (LinearGradientBrush glass = new LinearGradientBrush(
-                    new Rectangle(1, 1, Math.Max(1, Width - 3), Math.Max(1, Height - 3)),
-                    Color.FromArgb(29, 33, 40), Color.FromArgb(18, 21, 26), 108f))
-                    e.Graphics.FillPath(glass, path);
-                using (Pen border = new Pen(Color.FromArgb(58, 64, 75)))
-                    e.Graphics.DrawPath(border, path);
-                using (Pen sheen = new Pen(Color.FromArgb(32, 255, 255, 255)))
-                    e.Graphics.DrawLine(sheen, 24, 2, Math.Max(24, Width - 25), 2);
+                using (var face = new SolidBrush(ModernUI.Card)) e.Graphics.FillPath(face, path);
+                using (var border = new Pen(Theme.Border)) e.Graphics.DrawPath(border, path);
             }
         }
 
@@ -288,7 +290,7 @@ namespace EnglishDictationTool
             float scale = Math.Max(.92f, Math.Min(1.36f,
                 Math.Min(Width / 360f, Height / 112f)));
             if (showDivider)
-                using (Pen line = new Pen(Color.FromArgb(47, 52, 62)))
+                using (Pen line = new Pen(Theme.Border))
                     e.Graphics.DrawLine(line, Width - 1, (int)(18 * scale), Width - 1,
                         Math.Max((int)(18 * scale), Height - (int)(18 * scale)));
             int inset = Math.Max(14, (int)Math.Round(18 * scale));
@@ -321,223 +323,6 @@ namespace EnglishDictationTool
                         new Rectangle(content.Left, top, content.Width, detailHeight), ModernUI.MutedSoft, flags);
                 }
             }
-        }
-    }
-
-    internal sealed class StudyModeWheel : Control
-    {
-        private readonly string[] keys;
-        private readonly string[] titles;
-        private readonly Timer motionTimer;
-        private readonly System.Collections.Generic.Dictionary<int, Rectangle> hitAreas
-            = new System.Collections.Generic.Dictionary<int, Rectangle>();
-        private int selectedIndex;
-        private double visualPosition;
-        private double targetPosition;
-        private double velocity;
-        private DateTime lastWheelInput;
-
-        public event EventHandler SelectionChanged;
-
-        public string SelectedKey
-        {
-            get { return keys.Length == 0 ? string.Empty : keys[selectedIndex]; }
-        }
-
-        public int SelectedIndex { get { return selectedIndex; } }
-
-        public StudyModeWheel(string[] itemKeys, string[] itemTitles)
-        {
-            keys = itemKeys ?? new string[0];
-            titles = itemTitles ?? new string[0];
-            if (keys.Length != titles.Length) throw new ArgumentException("学习模式键和值数量不一致。");
-            DoubleBuffered = true;
-            TabStop = true;
-            Cursor = Cursors.Hand;
-            BackColor = ModernUI.Card;
-            ForeColor = Theme.Text;
-            motionTimer = new Timer { Interval = 15 };
-            motionTimer.Tick += delegate { AdvanceMotion(); };
-        }
-
-        public void SelectMode(string key)
-        {
-            int index = Array.IndexOf(keys, key);
-            if (index >= 0) SelectIndex(index, false);
-        }
-
-        public void Step(int direction)
-        {
-            if (keys.Length == 0 || direction == 0) return;
-            int next = (selectedIndex + (direction > 0 ? 1 : -1) + keys.Length) % keys.Length;
-            SelectIndex(next, true);
-        }
-
-        private void SelectIndex(int next, bool animate)
-        {
-            if (keys.Length == 0) return;
-            next = (next % keys.Length + keys.Length) % keys.Length;
-            if (next == selectedIndex && !motionTimer.Enabled) return;
-            double delta = next - selectedIndex;
-            if (delta > keys.Length / 2d) delta -= keys.Length;
-            if (delta < -keys.Length / 2d) delta += keys.Length;
-            selectedIndex = next;
-            if (!animate)
-            {
-                visualPosition = next;
-                targetPosition = next;
-                velocity = 0d;
-                motionTimer.Stop();
-            }
-            else
-            {
-                // Advance from the existing logical destination, not from the
-                // partially animated screen position. This guarantees that every
-                // wheel notch attaches to exactly the next item in its direction,
-                // even when several notches arrive before the previous motion ends.
-                targetPosition += delta;
-                // Retain only a small amount of momentum when several wheel inputs
-                // arrive in the same direction. A direction reversal cancels the
-                // old momentum so the wheel never drifts away from the requested row.
-                if (Math.Sign(velocity) != 0 && Math.Sign(velocity) != Math.Sign(delta))
-                    velocity = 0d;
-                else
-                    velocity *= 0.28d;
-                motionTimer.Start();
-            }
-            if (SelectionChanged != null) SelectionChanged(this, EventArgs.Empty);
-            Invalidate();
-        }
-
-        private void AdvanceMotion()
-        {
-            double displacement = targetPosition - visualPosition;
-            // A damped ease-out is deliberately used instead of an overshooting
-            // spring. It preserves continuous wheel motion while making the final
-            // attachment soft and predictable.
-            double desiredVelocity = displacement * 0.14d;
-            velocity += (desiredVelocity - velocity) * 0.18d;
-            double step = velocity;
-            if (Math.Abs(step) > Math.Abs(displacement)) step = displacement;
-            visualPosition += step;
-            if (Math.Abs(displacement) < 0.0015d && Math.Abs(velocity) < 0.0015d)
-            {
-                visualPosition = selectedIndex;
-                targetPosition = selectedIndex;
-                velocity = 0d;
-                motionTimer.Stop();
-            }
-            Invalidate();
-        }
-
-        protected override bool IsInputKey(Keys keyData)
-        {
-            return keyData == Keys.Up || keyData == Keys.Down || base.IsInputKey(keyData);
-        }
-
-        protected override void OnKeyDown(KeyEventArgs e)
-        {
-            if (e.KeyCode == Keys.Up) { Step(-1); e.Handled = true; }
-            else if (e.KeyCode == Keys.Down) { Step(1); e.Handled = true; }
-            base.OnKeyDown(e);
-        }
-
-        protected override void OnMouseWheel(MouseEventArgs e)
-        {
-            DateTime now = DateTime.UtcNow;
-            int direction = e.Delta < 0 ? 1 : -1;
-            // Ignore the dense burst of events emitted by high-resolution wheels.
-            // One deliberate gesture should advance one row instead of skipping
-            // through several modes before the user's hand has stopped moving.
-            if ((now - lastWheelInput).TotalMilliseconds > 90d)
-            {
-                Step(direction);
-                lastWheelInput = now;
-            }
-            base.OnMouseWheel(e);
-        }
-
-        protected override void OnMouseDown(MouseEventArgs e)
-        {
-            Focus();
-            if (e.Y < 30) Step(-1);
-            else if (e.Y > Height - 30) Step(1);
-            else
-            {
-                foreach (System.Collections.Generic.KeyValuePair<int, Rectangle> item in hitAreas)
-                    if (item.Value.Contains(e.Location))
-                    {
-                        SelectIndex(item.Key, true);
-                        break;
-                    }
-            }
-            base.OnMouseDown(e);
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            base.OnPaint(e);
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            e.Graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-            hitAreas.Clear();
-            if (titles.Length == 0) return;
-
-            float scale = Math.Max(1f, Math.Min(1.34f,
-                Math.Min(Width / 580f, Height / 540f)));
-            using (Font counterFont = new Font("Segoe UI", 8.5f * scale, FontStyle.Bold))
-            using (Brush counterBrush = new SolidBrush(ModernUI.MutedSoft))
-                e.Graphics.DrawString((selectedIndex + 1).ToString("00") + " / "
-                    + titles.Length.ToString("00"), counterFont, counterBrush, 18f * scale, 10f * scale);
-
-            float centerY = Height / 2f;
-            float spacing = 78f * scale;
-            for (int index = 0; index < titles.Length; index++)
-            {
-                double distance = index - visualPosition;
-                while (distance > titles.Length / 2d) distance -= titles.Length;
-                while (distance < -titles.Length / 2d) distance += titles.Length;
-                // Keep the focused row and its immediate neighbours visible. The spring
-                // position gives the wheel a short, physical settle without delaying input.
-                if (Math.Abs(distance) > 1.6d) continue;
-                float focus = 1f - Math.Min(1f, (float)Math.Abs(distance));
-                float y = centerY + (float)distance * spacing;
-                // The selected font can exceed 50 physical pixels on a wide screen.
-                // Keep generous vertical padding so ascenders and descenders are
-                // never clipped by the focus row.
-                int rowHeight = (int)Math.Round(72f * scale);
-                Rectangle row = new Rectangle((int)(14 * scale), (int)y - rowHeight / 2,
-                    Math.Max(20, Width - (int)(42 * scale)), rowHeight);
-                hitAreas[index] = row;
-                if (focus > .25f)
-                {
-                    using (GraphicsPath pill = ModernUI.Round(row, 16))
-                    using (Brush fill = new SolidBrush(Color.FromArgb((int)(36 + focus * 22),
-                        ModernUI.MutedSurface)))
-                        e.Graphics.FillPath(fill, pill);
-                }
-                float fontSize = (14.2f + focus * 15.3f) * scale;
-                int alpha = 62 + (int)(193 * focus);
-                using (Font font = new Font("Segoe UI", fontSize,
-                    focus > .55f ? FontStyle.Regular : FontStyle.Regular))
-                using (Brush ink = new SolidBrush(Color.FromArgb(alpha, Theme.Text)))
-                using (StringFormat format = new StringFormat { Alignment = StringAlignment.Center,
-                    LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter })
-                    e.Graphics.DrawString(titles[index], font, ink, row, format);
-            }
-
-            using (Pen arrow = new Pen(ModernUI.MutedSoft, 1.6f))
-            {
-                float x = Width - 18f;
-                e.Graphics.DrawLines(arrow, new[] { new PointF(x - 5, 18), new PointF(x, 13), new PointF(x + 5, 18) });
-                e.Graphics.DrawLines(arrow, new[] { new PointF(x - 5, Height - 18),
-                    new PointF(x, Height - 13), new PointF(x + 5, Height - 18) });
-            }
-        }
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing) motionTimer.Dispose();
-            base.Dispose(disposing);
         }
     }
 
@@ -574,52 +359,6 @@ namespace EnglishDictationTool
                     Math.Min(caption.Width, size.Width + 12), caption.Height);
             TextRenderer.DrawText(e.Graphics, Text, Font, caption, Theme.MutedText,
                 TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
-        }
-    }
-
-    internal sealed class ModernHeader : Panel
-    {
-        public string Title { get; set; }
-        public string Subtitle { get; set; }
-        public string Eyebrow { get; set; }
-
-        public ModernHeader() { DoubleBuffered = true; BackColor = Theme.Background; }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            base.OnPaint(e);
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            int width = Math.Max(100, Width - 340);
-            float scale = Math.Max(1f, Math.Min(1.32f,
-                Math.Min(Width / 1540f, Height / 150f)));
-            int top = (int)Math.Round(12 * scale);
-            using (Font eyebrow = new Font("Segoe UI", 8.5f * scale, FontStyle.Bold))
-            {
-                int eyebrowHeight = TextRenderer.MeasureText(e.Graphics, Eyebrow ?? string.Empty,
-                    eyebrow, new Size(width, int.MaxValue), TextFormatFlags.SingleLine).Height + 4;
-                TextRenderer.DrawText(e.Graphics, Eyebrow ?? string.Empty, eyebrow,
-                    new Rectangle(27, top, width, eyebrowHeight), ModernUI.Muted,
-                    TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
-                top += eyebrowHeight + (int)Math.Round(8 * scale);
-            }
-            float titleSize = (width < 820 ? 27f : 32f) * scale;
-            using (Font title = new Font("Segoe UI", titleSize, FontStyle.Bold))
-            {
-                int height = Math.Max(54, TextRenderer.MeasureText(e.Graphics, Title ?? "",
-                    title, new Size(width, int.MaxValue), TextFormatFlags.SingleLine).Height + 4);
-                TextRenderer.DrawText(e.Graphics, Title ?? "", title,
-                    new Rectangle(26, top, width, height), Theme.Text,
-                    TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
-                top += height + 8;
-            }
-            using (Font subtitle = new Font("Segoe UI", 10f))
-            {
-                int height = Math.Max(28, TextRenderer.MeasureText(e.Graphics, Subtitle ?? "",
-                    subtitle, new Size(width, int.MaxValue), TextFormatFlags.SingleLine).Height + 6);
-                TextRenderer.DrawText(e.Graphics, Subtitle ?? "", subtitle,
-                    new Rectangle(28, top, width, height), Theme.MutedText,
-                    TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
-            }
         }
     }
 
@@ -675,7 +414,7 @@ namespace EnglishDictationTool
             {
                 using (Brush fill = new SolidBrush(selected ? ModernUI.MutedSurface : Theme.Background))
                     graphics.FillPath(fill, path);
-                using (Pen border = new Pen(selected ? Color.FromArgb(66, 72, 82) : Theme.Border))
+                using (Pen border = new Pen(selected ? UiPalette.Current.Track : Theme.Border))
                     graphics.DrawPath(border, path);
             }
             TextRenderer.DrawText(graphics, TabPages[index].Text, Font, rect,
@@ -727,7 +466,7 @@ namespace EnglishDictationTool
             string text, int index)
         {
             Color fillColor = selected ? ModernUI.MutedSurface
-                : index % 2 == 0 ? ModernUI.Card : Color.FromArgb(18, 21, 26);
+                : index % 2 == 0 ? ModernUI.Card : UiPalette.Current.Nav;
             using (Brush fill = new SolidBrush(fillColor)) graphics.FillRectangle(fill, bounds);
             TextRenderer.DrawText(graphics, text ?? string.Empty, Font,
                 Rectangle.Inflate(bounds, -9, 0), selected ? Theme.Text : Theme.MutedText,

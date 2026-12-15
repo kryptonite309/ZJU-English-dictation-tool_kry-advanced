@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
 namespace EnglishDictationTool
@@ -53,6 +54,13 @@ namespace EnglishDictationTool
             internal readonly Dictionary<object, Action> Writers = new Dictionary<object, Action>();
             internal readonly Dictionary<object, Action> Notifications = new Dictionary<object, Action>();
             internal readonly List<Entry> Files = new List<Entry>();
+            internal readonly List<Task> Pending = new List<Task>(4);
+            internal void JoinWriters()
+            {
+                // A failing serializer may already have dispatched other files.
+                // Join even on failure so a later session can never reuse a busy slot.
+                if (Pending.Count > 0) Task.WhenAll(Pending).GetAwaiter().GetResult();
+            }
             internal Batch(string root)
             {
                 Root = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar);
@@ -142,7 +150,11 @@ namespace EnglishDictationTool
                 try
                 {
                     change();
-                    foreach (Action write in batch.Writers.Values) write();
+                    try
+                    {
+                        foreach (Action write in batch.Writers.Values) write();
+                    }
+                    finally { batch.JoinWriters(); }
                     if (batch.Files.Count > 0)
                     {
                         AtomicWrite(marker, new JavaScriptSerializer().Serialize(batch.Files));
@@ -186,15 +198,42 @@ namespace EnglishDictationTool
             string name = full.Substring(prefix.Length);
             ValidateName(name);
             string dir = Path.Combine(active.Root, Folder);
-            Directory.CreateDirectory(dir);
-            string stage = StagePath(dir, active.Files.Count);
-            WriteFlushed(stage, json, FileMode.Create);
-            active.Files.Add(new Entry { name = name, hash = Hash(stage), previous = ExistingHash(full) });
+            Batch batch = active;
+            if (batch.Files.Count == 0) Directory.CreateDirectory(dir);
+            if (batch.Files.Any(x => string.Equals(x.name, name, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidDataException("同一批次不能重复写入学习文件。");
+            string stage = StagePath(dir, batch.Files.Count);
+            var entry = new Entry { name = name };
+            batch.Files.Add(entry);
+            // Only immutable strings and this file's distinct staging path leave
+            // the UI thread. The commit marker and publication stay synchronous.
+            bool parallel = Environment.ProcessorCount > 1;
+            if (parallel && json != null && json.Length >= 32768 && batch.Pending.Count <= 2)
+            {
+                batch.Pending.Add(Task.Run(delegate { entry.previous = ExistingHash(full); }));
+                batch.Pending.Add(Task.Run(delegate { entry.hash = WriteStage(stage, json); }));
+            }
+            else if (parallel && batch.Pending.Count < 4 && (batch.Writers.Count > 1
+                || name.StartsWith("study_lists\\", StringComparison.OrdinalIgnoreCase)))
+            {
+                // A small current-list export can flush while the next store
+                // is serialized. Do not spawn a task for one small settings file.
+                batch.Pending.Add(Task.Run(delegate
+                {
+                    entry.previous = ExistingHash(full);
+                    entry.hash = WriteStage(stage, json);
+                }));
+            }
+            else
+            {
+                entry.previous = ExistingHash(full);
+                entry.hash = WriteStage(stage, json);
+            }
         }
 
         private static void ValidateName(string name)
         {
-            if (PrimaryFiles.Contains(name) || name == "wrong_words.json") return;
+            if (PrimaryFiles.Contains(name) || name == "wrong_words.json" || name == "pronunciation.json") return;
             if (!string.IsNullOrEmpty(name) && Path.GetDirectoryName(name) == "study_lists"
                 && Path.GetExtension(name) == ".json"
                 && Path.GetFileName(name).IndexOfAny(Path.GetInvalidFileNameChars()) < 0) return;
@@ -209,7 +248,8 @@ namespace EnglishDictationTool
         internal static string Hash(string path)
         {
             using (SHA256 sha = new SHA256CryptoServiceProvider())
-            using (FileStream input = File.OpenRead(path))
+            using (var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                65536, FileOptions.SequentialScan))
                 return Convert.ToBase64String(sha.ComputeHash(input));
         }
 
@@ -275,13 +315,32 @@ namespace EnglishDictationTool
 
         private static void WriteFlushed(string path, string text, FileMode mode)
         {
-            using (var file = new FileStream(path, mode, FileAccess.Write, FileShare.None, 65536))
-            using (var writer = new StreamWriter(file, new UTF8Encoding(false), 32768))
+            using (var file = new FileStream(path, mode, FileAccess.Write, FileShare.None, 8192))
+                WriteText(file, text);
+        }
+
+        private static string WriteStage(string path, string text)
+        {
+            // Hash the bytes read back after Flush(true), not an in-memory
+            // substitute. Keep exclusive ownership until verification finishes.
+            int size = text != null && text.Length >= 32768 ? 65536 : 8192;
+            using (var file = new FileStream(path, FileMode.Create, FileAccess.ReadWrite,
+                FileShare.None, size, FileOptions.SequentialScan))
+            using (SHA256 sha = new SHA256CryptoServiceProvider())
             {
-                writer.Write(text);
-                writer.Flush();
-                file.Flush(true);
+                WriteText(file, text);
+                file.Position = 0;
+                return Convert.ToBase64String(sha.ComputeHash(file));
             }
+        }
+
+        private static void WriteText(FileStream file, string text)
+        {
+            // Even a tiny marker used to allocate a large UTF-8 conversion buffer.
+            int size = Math.Min(16384, Math.Max(256, text == null ? 0 : text.Length));
+            using (var writer = new StreamWriter(file, new UTF8Encoding(false), size, true))
+                writer.Write(text);
+            file.Flush(true);
         }
 
         private static void Replace(string temporary, string path)

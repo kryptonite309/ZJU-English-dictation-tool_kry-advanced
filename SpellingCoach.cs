@@ -370,9 +370,8 @@ namespace EnglishDictationTool
             return DataLoader.MergeWordEntries(eligible.Select(x => x.Word));
         }
 
-        private static readonly Color Mint = Color.FromArgb(112, 226, 193);
-        private static readonly Color Amber = Color.FromArgb(255, 190, 112);
-        private static readonly Color SoftMint = Color.FromArgb(27, 50, 48);
+        private static Color Accent { get { return UiPalette.Current.Accent; } }
+        private static Color Warning { get { return UiPalette.Current.Warning; } }
         private const TextFormatFlags TextFlags = TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter
             | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding;
 
@@ -418,12 +417,13 @@ namespace EnglishDictationTool
                 Graphics g = e.Graphics;
                 g.Clear(Parent.BackColor);
                 bool hot = Enabled && (hover || Focused);
-                Color fill = Primary && Enabled ? (hot ? Color.FromArgb(152, 241, 212) : Mint)
-                    : Selected ? SoftMint : hot ? ModernUI.MutedSurface
+                Color fill = Primary && Enabled ? (hot ? ModernUI.Blend(Accent, UiPalette.Current.OnAccent, .09f) : Accent)
+                    : Selected ? UiPalette.Current.AccentSoft : hot ? ModernUI.MutedSurface
                     : Cause != null ? ModernUI.Card : ModernUI.CardRaised;
-                var border = Focused ? Theme.Text : Selected ? Mint : Primary && Enabled ? fill : Theme.Border;
-                var ink = !Enabled ? ModernUI.MutedSoft : Primary ? Theme.Background : Selected ? Mint : Theme.Text;
+                var border = Focused ? Theme.Text : Selected ? Accent : Primary && Enabled ? fill : Theme.Border;
+                var ink = !Enabled ? ModernUI.MutedSoft : Primary ? UiPalette.Current.OnAccent : Selected ? Accent : Theme.Text;
                 Box(g, new Rectangle(1, 1, Width - 3, Height - 3), fill, border, Font.Height / 2);
+                if (Focused && Primary) ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(ClientRectangle, -5, -5), ink, fill);
                 if (Cause == null)
                 {
                     TextRenderer.DrawText(g, Text, Font, ClientRectangle, ink, TextFlags | TextFormatFlags.HorizontalCenter);
@@ -432,13 +432,13 @@ namespace EnglishDictationTool
                 int pad = Font.Height * 3 / 4;
                 var text = new Rectangle(pad, 0, Width - 2 * pad, Height * 3 / 4);
                 string count = Count + " 次";
-                DrawString(g, count, Font, Selected ? Mint : Amber, text, true);
+                DrawString(g, count, Font, Selected ? Accent : Warning, text, true);
                 text.Width -= TextRenderer.MeasureText(g, count, Font).Width;
                 DrawString(g, Cause, Font, ink, text);
                 var line = new Rectangle(pad, Height * 71 / 100, Width - 2 * pad, Math.Max(3, Font.Height / 5));
-                using (var brush = new SolidBrush(Theme.Border)) g.FillRectangle(brush, line);
+                using (var brush = new SolidBrush(UiPalette.Current.Track)) g.FillRectangle(brush, line);
                 line.Width = Math.Max(2, (int)(line.Width * (double)Count / Math.Max(1, Total)));
-                using (var brush = new SolidBrush(Selected ? Mint : Amber)) g.FillRectangle(brush, line);
+                using (var brush = new SolidBrush(Selected ? Accent : Warning)) g.FillRectangle(brush, line);
             }
         }
 
@@ -462,7 +462,7 @@ namespace EnglishDictationTool
             {
                 Graphics g = e.Graphics;
                 g.Clear(BackColor);
-                using (var border = new Pen(Focused ? Mint : Theme.Border))
+                using (var border = new Pen(Focused ? Accent : Theme.Border))
                     g.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
                 int x = Width - Height / 2, y = Height / 2, d = Math.Max(3, Height / 9);
                 DrawString(g, GetItemText(SelectedItem), Font, ForeColor,
@@ -476,9 +476,9 @@ namespace EnglishDictationTool
             {
                 if (e.Index < 0 || e.Index >= Items.Count) return;
                 bool active = (e.State & DrawItemState.Selected) != 0;
-                using (var brush = new SolidBrush(active ? SoftMint : ModernUI.Card))
+                using (var brush = new SolidBrush(active ? UiPalette.Current.AccentSoft : ModernUI.Card))
                     e.Graphics.FillRectangle(brush, e.Bounds);
-                DrawString(e.Graphics, GetItemText(Items[e.Index]), Font, active ? Mint : Theme.Text,
+                DrawString(e.Graphics, GetItemText(Items[e.Index]), Font, active ? Accent : Theme.Text,
                     Rectangle.Inflate(e.Bounds, -ItemHeight / 3, 0));
             }
         }
@@ -534,15 +534,15 @@ namespace EnglishDictationTool
                 bool check = Checked.Contains(row.Key), available = row.CanTrain(Mode);
                 int h = ItemHeight, pad = h / 5, size = h * 26 / 100;
                 var rect = e.Bounds;
-                var bg = active ? SoftMint : ModernUI.Card;
+                var bg = active ? UiPalette.Current.AccentSoft : ModernUI.Card;
                 using (var brush = new SolidBrush(bg)) g.FillRectangle(brush, rect);
                 if (active)
-                    using (var brush = new SolidBrush(Mint))
+                    using (var brush = new SolidBrush(Accent))
                         g.FillRectangle(brush, rect.X, rect.Top + pad, Math.Max(2, h / 20), h - pad * 2);
                 var tick = new Rectangle(rect.Left + pad, rect.Top + (h - size) / 2, size, size);
-                Box(g, tick, check ? Mint : bg, check ? Mint : available ? ModernUI.Muted : Theme.Border, h / 15);
+                Box(g, tick, check ? Accent : bg, check ? Accent : available ? ModernUI.Muted : Theme.Border, h / 15);
                 if (check)
-                    using (var pen = new Pen(Theme.Background, Math.Max(2f, h / 32f)))
+                    using (var pen = new Pen(UiPalette.Current.OnAccent, Math.Max(2f, h / 32f)))
                         g.DrawLines(pen, new[] {
                             new Point(tick.X + size / 5, tick.Y + size / 2),
                             new Point(tick.X + size * 2 / 5, tick.Y + size * 7 / 10),
@@ -552,8 +552,8 @@ namespace EnglishDictationTool
                 var bottom = new Rectangle(top.X, rect.Top + h / 2, top.Width, h * 38 / 100);
                 string state = row.Status;
                 if (!available && row.Status != Mastered) state = Mode == "word" ? "缺释义" : "缺例句";
-                DrawString(g, row.Errors.Count + " 次", Font, active ? Mint : Theme.Text, top, true);
-                DrawString(g, state, Small, !available ? ModernUI.Muted : row.Status == Pending ? Amber : Mint, bottom, true);
+                DrawString(g, row.Errors.Count + " 次", Font, active ? Accent : Theme.Text, top, true);
+                DrawString(g, state, Small, !available ? ModernUI.Muted : row.Status == Pending ? Warning : Accent, bottom, true);
                 int reserved = Math.Max(h, TextRenderer.MeasureText(g, row.Errors.Count + " 次", Font).Width);
                 top.Width -= reserved; bottom.Width -= reserved;
                 DrawString(g, GameEngine.CleanEnglish(row.Word), Emphasis, Theme.Text, top);
@@ -584,7 +584,7 @@ namespace EnglishDictationTool
             private readonly CoachButton all, clear, begin, earlier, later;
             private readonly Label title, summary, heading, empty, searchLabel, footer, keys;
             private readonly List<Font> fonts = new List<Font>();
-            private Font small, normal, bold, large, hero;
+            private Font small, normal, bold, large, marked, hero;
             private float scale;
             private Rectangle left, right;
             private List<Row> rows = new List<Row>();
@@ -611,7 +611,7 @@ namespace EnglishDictationTool
                     Box(e.Graphics, right, ModernUI.Card, Theme.Border, P(14));
                     if (search.Width > 0)
                         Box(e.Graphics, new Rectangle(search.Left - P(7), status.Top, search.Width + P(14),
-                            status.Height), ModernUI.CardRaised, search.Focused ? Mint : Theme.Border, P(7));
+                            status.Height), ModernUI.CardRaised, search.Focused ? Accent : Theme.Border, P(7));
                 };
                 title = Caption("拼写复盘", Theme.Text);
                 summary = Caption("", Theme.MutedText);
@@ -698,6 +698,8 @@ namespace EnglishDictationTool
                 scale = Math.Max(1f, dpi / 96f);
                 small = MakeFont(13, false); normal = MakeFont(14, false);
                 bold = MakeFont(15, true); large = MakeFont(19, true); hero = MakeFont(26, true);
+                marked = new Font(large, large.Style | FontStyle.Underline);
+                fonts.Add(marked);
                 board.Font = normal; list.Font = normal; list.Small = small;
                 list.Emphasis = bold; list.ItemHeight = P(67);
                 foreach (var p in new[] { range, mode, cause, status, training })
@@ -908,7 +910,7 @@ namespace EnglishDictationTool
                 {
                     int p = diff.Prefix, s = diff.Suffix;
                     Write(value.Substring(0, p), large, Theme.Text);
-                    Write(value.Substring(p, value.Length - p - s), large, highlight);
+                    Write(value.Substring(p, value.Length - p - s), UiPalette.Current.Monochrome ? marked : large, highlight);
                     Write(value.Substring(value.Length - s), large, Theme.Text);
                 }
                 Write("\n", normal, Theme.Text);
@@ -923,7 +925,7 @@ namespace EnglishDictationTool
                 if (row == null)
                 {
                     heading.Text = "复盘说明";
-                    Write(errors.Count == 0 ? "还没有错答记录\n" : "换个范围看看\n", large, Mint);
+                    Write(errors.Count == 0 ? "还没有错答记录\n" : "换个范围看看\n", large, Accent);
                     Write(errors.Count == 0 ? "\n提交作答后，可以在这里对照原文和答案，按错因挑词练习。"
                         : "\n试试扩大时间范围、切换题型或清空搜索内容。", normal, Theme.Text);
                     Write("\n\n这里只读取本地保存的作答。跳过的题目和标记掌握的操作不计入错答。", normal, ModernUI.Muted);
@@ -940,17 +942,17 @@ namespace EnglishDictationTool
                         + ModeName(e.Mode) + (e.Retry ? "（重试）" : "") + "\n", small, ModernUI.Muted);
                     if (!string.IsNullOrWhiteSpace(e.Prompt)) Write(gap + e.Prompt + "\n", normal, Theme.Text);
                     Write(gap, small, Theme.Text);
-                    Answer("你的作答", e.Diff.Actual, e.Diff, Amber);
-                    Answer("本题答案", e.Diff.Expected, e.Diff, Mint);
+                    Answer("你的作答", e.Diff.Actual, e.Diff, Warning);
+                    Answer("本题答案", e.Diff.Expected, e.Diff, Accent);
                     int repeated = row.Errors.Count(x => x.Diff.Actual.Equals(e.Diff.Actual,
                         StringComparison.OrdinalIgnoreCase) && x.Diff.Expected.Equals(e.Diff.Expected,
                         StringComparison.OrdinalIgnoreCase));
                     if (repeated > 1 && e.Diff.Actual.Length != 0 && e.Diff.Expected.Length != 0)
                         Write("同一答案写成这样 " + repeated + " 次。\n", small, ModernUI.Muted);
-                    Write(gap + e.Diff.Kind + "    ", bold, Amber);
+                    Write(gap + e.Diff.Kind + "    ", bold, Warning);
                     Write(e.Diff.Note + "\n", normal, Theme.Text);
                     if (e.Resolved) Write(gap + "已改正    " + e.CorrectedAt.ToString("yyyy/MM/dd HH:mm")
-                        + " 答对了同一形式。\n", normal, Mint);
+                        + " 答对了同一形式。\n", normal, Accent);
                     else if (e.IsMastered) Write(gap + "词本中已标为掌握，仅保留记录。\n", normal, ModernUI.Muted);
                     else Write(gap + "待巩固    此后还没有答对这一形式的记录。\n", normal, ModernUI.Muted);
                     if (row.Status != Mastered && !row.CanTrain(TrainingMode))

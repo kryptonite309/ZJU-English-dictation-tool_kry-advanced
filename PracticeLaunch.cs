@@ -93,8 +93,7 @@ namespace EnglishDictationTool
             freePauseButton.Text = "暂停练习";
             freePauseButton.Visible = true; freeStartButton.Visible = false;
             freePracticeWindow.SetModule(kind);
-            studyModeWheel.SelectMode("free");
-            RefreshModeSelection();
+            DisplayMode("free");
             freeProgress.ResetFeedback(ledger.Snapshot(DateTime.Now));
             StartFreeTimer(0);
             logArea.ClearContent();

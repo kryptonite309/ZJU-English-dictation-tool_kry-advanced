@@ -1,5 +1,5 @@
 ﻿# Offline regression suite. All processes run in unique directories with synthetic state.
-param([switch]$SkipVideo)
+param([switch]$SkipVideo, [switch]$IsolatedPreview)
 $ErrorActionPreference = 'Stop'
 $source = Split-Path -Parent $PSScriptRoot
 $data = if (Test-Path (Join-Path $source 'data\book2')) { Join-Path $source 'data' } else { Split-Path -Parent $source }
@@ -7,11 +7,11 @@ $qa = Join-Path ([IO.Path]::GetTempPath()) ("Kry-Regression-" + [Guid]::NewGuid(
 New-Item -ItemType Directory -Path $qa | Out-Null
 Write-Output "Isolated QA: $qa"
 $build = Join-Path $qa '_build'
-& (Join-Path $source 'build.ps1') -OutputDirectory $build | Out-Null
-& (Join-Path $source 'build.ps1') -OutputDirectory $build -StabilityTests | Out-Null
+& (Join-Path $source 'build.ps1') -IsolatedPreview:$IsolatedPreview -OutputDirectory $build | Out-Null
+& (Join-Path $source 'build.ps1') -IsolatedPreview:$IsolatedPreview -OutputDirectory $build -StabilityTests | Out-Null
 $exe = Join-Path $build 'main.exe'
 $legacy = Join-Path $build 'regression'
-& (Join-Path $source 'build.ps1') -OutputDirectory $legacy -RegressionBuild | Out-Null
+& (Join-Path $source 'build.ps1') -IsolatedPreview:$IsolatedPreview -OutputDirectory $legacy -RegressionBuild | Out-Null
 $results = New-Object 'System.Collections.Generic.List[string]'
 
 function New-IsolatedTestFolder([string]$Name) {
@@ -78,7 +78,7 @@ Set-Content -LiteralPath "$folder\data\book-test\u1.csv" -Encoding UTF8 -Value @
 & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /r:System.Web.Extensions.dll "/out:$folder\PauseProbe.exe" "$PSScriptRoot\PauseHintRegressionProbe.cs"
 if ($LASTEXITCODE -ne 0) { throw 'Pause probe compilation failed.' }
 Invoke-IsolatedTest 'pause' "$folder\PauseProbe.exe" @("$folder\main.exe",$folder)
-foreach ($name in 'functional','archives','video','soak') {
+foreach ($name in 'functional','archives','flow','palettes','video','soak') {
     if ($SkipVideo -and $name -in 'video','soak') { continue }
     $folder = New-IsolatedTestFolder $name
     Copy-Item -LiteralPath "$build\StabilityTests.exe" -Destination $folder
@@ -89,6 +89,7 @@ foreach ($name in 'functional','archives','video','soak') {
     executableSha256 = (Get-FileHash -LiteralPath $exe).Hash
     checkedAt = (Get-Date).ToString('o')
     skipVideo = [bool]$SkipVideo
+    isolatedPreview = [bool]$IsolatedPreview
     passed = $results.ToArray()
 } | ConvertTo-Json | Set-Content -Encoding UTF8 -LiteralPath "$qa\result.json"
 Write-Output "PASS $($results.Count) groups. Report: $qa\result.json"

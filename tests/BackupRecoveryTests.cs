@@ -192,6 +192,13 @@ namespace EnglishDictationTool
                     delegate(string dir) { File.Delete(Path.Combine(dir, missing)); });
                 fixture.MustReject("complete manifest without " + missing);
             }
+            var crossed = new Fixture(root, "isolated");
+            Put(crossed.Root, "isolated-build.txt", "isolated locally");
+            crossed.MustReject("ordinary backup cannot replace the isolated build");
+            var other = new Fixture(root, "different-marker", false,
+                delegate(string dir) { Put(dir, "isolated-build.txt", "other installation"); });
+            Put(other.Root, "isolated-build.txt", "current installation");
+            other.MustReject("unrelated preview backup cannot replace the installation");
             var corrupt = new Fixture(root, "corrupt");
             Put(corrupt.Selected.path, Book, "same path, changed bytes");
             corrupt.MustReject("modified backup");

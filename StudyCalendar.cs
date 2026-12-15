@@ -52,7 +52,7 @@ namespace EnglishDictationTool
             appearance = appearanceStore;
             if (video != null) { video.Dispose(); video = null; }
             if (backgroundImage != null) { backgroundImage.Dispose(); backgroundImage = null; }
-            string path = appearance.ImagePath(appearance.Settings.backgrounds["calendar"]);
+            string path = appearance.PlaybackPath(appearance.Settings.backgrounds["calendar"]);
             if (AppearanceStore.IsVideo(path))
                 video = new VideoBackground(this, path,
                     appearance.Settings.backgrounds["calendar"], 10);
@@ -70,7 +70,7 @@ namespace EnglishDictationTool
             Graphics graphics = e.Graphics;
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
             BackgroundAppearance background = appearance.Settings.backgrounds["calendar"];
-            using (Brush baseBrush = new SolidBrush(Color.FromArgb(background.color)))
+            using (Brush baseBrush = new SolidBrush(appearance.HideWallpapers || background.color == -15987700 ? Theme.Background : Color.FromArgb(background.color)))
                 graphics.FillRectangle(baseBrush, ClientRectangle);
             if (video != null)
                 video.Draw(graphics, ClientRectangle);
@@ -97,9 +97,11 @@ namespace EnglishDictationTool
                     graphics.FillRectangle(shade, ClientRectangle);
             }
             CalendarMetrics metrics = MeasureLayout();
+            using (Brush header = new SolidBrush(Color.FromArgb(184, Theme.Background)))
+                graphics.FillRectangle(header, 0, 0, Width, metrics.GridTop);
             using (Font title = new Font("Segoe UI", 17, FontStyle.Bold))
                 TextRenderer.DrawText(graphics, month.ToString("yyyy 年 M 月"), title,
-                    metrics.Title, Color.White,
+                    metrics.Title, Theme.Text,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             DrawNav(graphics, metrics.Previous, "←");
             DrawNav(graphics, metrics.Next, "→");
@@ -109,7 +111,7 @@ namespace EnglishDictationTool
                 TextRenderer.DrawText(graphics, weekdays[col], Font,
                     new Rectangle(left + col * metrics.CellWidth, metrics.WeekdayTop,
                         metrics.CellWidth, metrics.WeekdayHeight),
-                    Color.FromArgb(190, 205, 218),
+                    Theme.MutedText,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             DateTime first = month.AddDays(-((int)month.DayOfWeek + 6) % 7);
             for (int index = 0; index < 42; index++)
@@ -162,14 +164,14 @@ namespace EnglishDictationTool
         {
             using (GraphicsPath path = ModernUI.Round(rect, 10))
             {
-                using (Brush fill = new SolidBrush(Color.FromArgb(43, 49, 61)))
+                using (Brush fill = new SolidBrush(Theme.SurfaceRaised))
                     graphics.FillPath(fill, path);
-                using (Pen edge = new Pen(Color.FromArgb(108, 114, 128)))
+                using (Pen edge = new Pen(UiPalette.Current.Soft))
                     graphics.DrawPath(edge, path);
             }
             using (Font arrow = new Font("Segoe UI Symbol", 13, FontStyle.Bold))
                 TextRenderer.DrawText(graphics, text, arrow,
-                    rect, Color.White, TextFormatFlags.HorizontalCenter
+                    rect, Theme.Text, TextFormatFlags.HorizontalCenter
                     | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding
                     | TextFormatFlags.SingleLine);
         }
@@ -185,19 +187,19 @@ namespace EnglishDictationTool
             bool chosen = day.Date == selected.Date;
             bool hoveredNow = day.Date == hovered.Date;
             bool hasRecord = record.Attempts > 0 || lists.Any(x => x.activeMilliseconds > 0);
-            int alpha = !inMonth ? 95 : hoveredNow ? 232 : learned + reviewed + problems > 0 ? 212 : 182;
+            var palette = UiPalette.Current;
+            int alpha = !inMonth ? 175 : hoveredNow ? 232 : learned + reviewed + problems > 0 ? 212 : 195;
+            Color ink = hasRecord ? palette.OnAccent : inMonth ? palette.Text : palette.Muted;
             using (GraphicsPath path = ModernUI.Round(rect, 9))
             {
                 using (Brush fill = new SolidBrush(hasRecord
-                    ? (hoveredNow ? Color.FromArgb(246, 247, 249) : Color.FromArgb(222, 226, 232))
-                    : Color.FromArgb(alpha, 29, 36, 46)))
+                    ? (hoveredNow ? palette.Text : palette.Accent)
+                    : Color.FromArgb(alpha, palette.Raised)))
                     graphics.FillPath(fill, path);
-                using (Pen border = new Pen(chosen ? ModernUI.Accent
-                    : hoveredNow ? Color.FromArgb(150, 149, 161)
-                    : Color.FromArgb(87, 97, 111), chosen ? 2f : 1f))
+                using (Pen border = new Pen(chosen ? ink : hoveredNow ? palette.Muted : palette.Border,
+                    chosen ? 2.5f : 1f) { Alignment = PenAlignment.Inset })
                     graphics.DrawPath(border, path);
             }
-            Color ink = hasRecord ? Color.FromArgb(38, 45, 55) : inMonth ? Color.White : Color.FromArgb(160, 170, 180);
             int dateHeight;
             if (rect.Height < 15 || rect.Width < 18) return;
             float dateSize = rect.Height < 28 ? 7.5f : rect.Height < 36 ? 9f : 10f;
@@ -214,7 +216,7 @@ namespace EnglishDictationTool
             }
             if (day.Date == StudyStore.StudyDay(DateTime.Now))
             {
-                using (Brush today = new SolidBrush(ModernUI.Accent))
+                using (Brush today = new SolidBrush(hasRecord ? ink : palette.Accent))
                     graphics.FillEllipse(today, rect.Right - 18, rect.Y + 9, 7, 7);
             }
             using (Font metric = new Font("Segoe UI", 8.5f))
@@ -225,11 +227,11 @@ namespace EnglishDictationTool
                 if (firstLine + lineHeight * 2 + 3 > rect.Bottom) return;
                 TextRenderer.DrawText(graphics, "新 " + learned + "   列 " + reviewed,
                     metric, new Rectangle(rect.X + 7, firstLine, rect.Width - 12, lineHeight),
-                    hasRecord ? ink : inMonth ? Color.FromArgb(170, 225, 255) : ink,
+                    hasRecord || !inMonth ? ink : palette.Accent,
                     TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
                 TextRenderer.DrawText(graphics, "错 " + problems + "  新表 " + lists.Count(x => x.kind == "new"),
                     metric, new Rectangle(rect.X + 7, firstLine + lineHeight, rect.Width - 12, lineHeight),
-                    hasRecord ? ink : inMonth ? Color.FromArgb(197, 226, 182) : ink,
+                    hasRecord || !inMonth ? ink : palette.Goal,
                     TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
             }
         }

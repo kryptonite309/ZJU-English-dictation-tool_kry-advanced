@@ -94,6 +94,12 @@ namespace EnglishDictationTool
         private readonly string path;
         public AppearanceSettings Settings { get; private set; }
 
+        // The editor still needs to preview and manage the underlying assets.
+        // Presentation-only switches must never clear a saved wallpaper path.
+        internal bool HideWallpapers { get; set; }
+        internal string PlaybackPath(BackgroundAppearance background)
+        { return HideWallpapers ? null : ImagePath(background); }
+
         public AppearanceStore(string projectRoot)
         {
             root = Path.GetFullPath(projectRoot);
@@ -332,7 +338,7 @@ namespace EnglishDictationTool
             BackgroundAppearance background;
             if (appearance != null && appearance.Settings.backgrounds.TryGetValue(key, out background))
             {
-                string path = appearance.ImagePath(background);
+                string path = appearance.PlaybackPath(background);
                 if (AppearanceStore.IsVideo(path))
                     video = new VideoBackground(this, path, background, 10);
                 else if (path != null)
@@ -353,7 +359,7 @@ namespace EnglishDictationTool
             BackgroundAppearance background = null;
             if (appearance != null && backgroundKey != null)
                 appearance.Settings.backgrounds.TryGetValue(backgroundKey, out background);
-            Color color = background == null ? Theme.Background : Color.FromArgb(background.color);
+            Color color = background == null || appearance.HideWallpapers ? Theme.Background : Color.FromArgb(background.color);
             using (Brush fill = new SolidBrush(color))
                 e.Graphics.FillRectangle(fill, ClientRectangle);
             if (video != null)
@@ -396,7 +402,37 @@ namespace EnglishDictationTool
 
     internal sealed class StyledCanvas : ScrollableControl
     {
-        private sealed class Block { public string Text; public string Role; public bool Marked; }
+        private sealed class Block
+        {
+            public string Text, Role;
+            public bool Marked, Hint;
+        }
+
+        private sealed class Run
+        {
+            public string Text;
+            public Font Font;
+            public Color Color;
+            public float Left, Top, Height, Weight;
+            public bool Example;
+        }
+
+        private readonly List<Run> runs = new List<Run>();
+        private readonly Font topicFont = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold);
+        private readonly Font positionFont = new Font("Segoe UI", 10f, FontStyle.Bold);
+        private readonly StringFormat regular = new StringFormat(StringFormat.GenericDefault);
+        private readonly StringFormat typed = new StringFormat(StringFormat.GenericTypographic);
+        private readonly System.Diagnostics.Stopwatch motion = new System.Diagnostics.Stopwatch();
+        private readonly Timer transition = new Timer { Interval = 15 };
+        private const int Duration = 112;
+        private bool pendingMotion, dirty = true, resetScroll;
+        private float margin, inset, textWidth, topicHeight, measuredDpi;
+        private Size measuredSize;
+        private string topic, position;
+        private bool correctionTopic;
+        private static readonly AppearanceSettings Original = AppearanceSettings.Defaults();
+        internal int LayoutPasses { get; private set; }
+        internal bool Moving { get { return pendingMotion || transition.Enabled; } }
         private readonly List<Block> blocks = new List<Block>();
         private readonly Dictionary<string, Font> fonts = new Dictionary<string, Font>();
         private AppearanceStore appearance;
@@ -412,12 +448,58 @@ namespace EnglishDictationTool
             AutoScroll = true;
             TabStop = true;
             BackColor = Theme.Background;
+            regular.FormatFlags |= StringFormatFlags.LineLimit;
+            typed.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces;
+            transition.Tick += delegate
+            {
+                if (motion.ElapsedMilliseconds >= Duration || !Visible) StopMotion();
+                Invalidate();
+            };
             ContextMenuStrip menu = new ContextMenuStrip();
             menu.Items.Add("复制全部内容", null, delegate { Clipboard.SetText(ContentText); });
             ContextMenuStrip = menu;
         }
 
-        public string ContentText { get { return string.Join(Environment.NewLine, blocks.Select(x => x.Marked ? ExampleCloze.PlainText(x.Text) : x.Text)); } }
+        public string ContentText
+        {
+            get
+            {
+                string body = string.Join(Environment.NewLine, blocks.Select(x =>
+                    x.Marked ? ExampleCloze.PlainText(x.Text) : x.Text));
+                return string.IsNullOrEmpty(topic) ? body :
+                    topic + (string.IsNullOrEmpty(position) ? "" : "  " + position) + Environment.NewLine + body;
+            }
+        }
+
+        public void Topic(string caption, string counter, bool correction = false)
+        {
+            topic = caption;
+            position = counter;
+            correctionTopic = correction;
+            RequestLayout();
+        }
+
+        // Animate only the new prompt. Never retain an image of the old answer.
+        // Start the clock with the first paint, after the synchronous save.
+        public void EnterQuestion(bool reduceMotion)
+        {
+            StopMotion();
+            pendingMotion = !reduceMotion && Visible && IsHandleCreated && !string.IsNullOrEmpty(topic);
+            Invalidate();
+        }
+
+        private void StopMotion()
+        {
+            pendingMotion = false;
+            transition.Stop();
+            motion.Reset();
+        }
+
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            if (!Visible && transition != null) StopMotion();
+        }
 
         public void AddExample(WordEntry word)
         {
@@ -427,7 +509,7 @@ namespace EnglishDictationTool
         public void AddMarkedExample(string text)
         {
             blocks.Add(new Block { Text = text ?? "", Role = "example", Marked = true });
-            Recalculate(); Invalidate();
+            RequestLayout();
         }
 
         public void SetAppearance(AppearanceStore store, string key)
@@ -440,7 +522,7 @@ namespace EnglishDictationTool
             if (backgroundImage != null) { backgroundImage.Dispose(); backgroundImage = null; }
             if (appearance != null)
             {
-                string path = appearance.ImagePath(appearance.Settings.backgrounds[key]);
+                string path = appearance.PlaybackPath(appearance.Settings.backgrounds[key]);
                 if (AppearanceStore.IsVideo(path))
                     video = new VideoBackground(this, path,
                         appearance.Settings.backgrounds[key], 10);
@@ -450,39 +532,63 @@ namespace EnglishDictationTool
                     catch { backgroundImage = null; }
                 }
             }
-            Recalculate();
-            Invalidate();
+            RequestLayout();
         }
 
         public void ClearContent()
         {
+            StopMotion();
             blocks.Clear();
+            runs.Clear();
+            topic = position = null;
+            resetScroll = true;
             scrollToBottomRequested = false;
-            AutoScrollPosition = Point.Empty;
-            Recalculate(); Invalidate();
+            RequestLayout();
         }
 
         public void Add(string text, string role)
         {
             blocks.Add(new Block { Text = text ?? "", Role = role ?? "normal" });
-            Recalculate(); Invalidate();
+            RequestLayout();
+        }
+
+        public void AddHint(string text)
+        {
+            blocks.Add(new Block { Text = text ?? "", Role = "normal", Hint = true });
+            RequestLayout();
+        }
+
+        public void KeepScrollPosition()
+        {
+            resetScroll = scrollToBottomRequested = false;
         }
 
         public void ScrollToBottom()
         {
             scrollToBottomRequested = true;
-            AutoScrollPosition = new Point(0, contentHeight);
             Invalidate();
         }
 
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            Recalculate();
-            if (scrollToBottomRequested) AutoScrollPosition = new Point(0, contentHeight);
+            RequestLayout();
         }
 
-        protected override void OnResize(EventArgs e) { base.OnResize(e); Recalculate(); }
+        protected override void OnResize(EventArgs e) { base.OnResize(e); RequestLayout(); }
+
+        // Consecutive Clear/Add calls are a single frame, even when the form is
+        // temporarily hidden. Never scroll to a half-built page.
+        internal void PaletteChanged()
+        {
+            RequestLayout();
+        }
+
+        private void RequestLayout()
+        {
+            dirty = true;
+            Invalidate();
+        }
 
         private Font FontFor(string role)
         {
@@ -498,22 +604,44 @@ namespace EnglishDictationTool
         {
             TextAppearance style;
             return appearance != null && appearance.Settings.text.TryGetValue(role, out style)
-                ? style : AppearanceSettings.Defaults().text["normal"];
+                ? style : Original.text["normal"];
         }
 
-        private void Recalculate()
+        private void EnsureLayout(Graphics g)
         {
-            if (!IsHandleCreated) return;
-            using (Graphics graphics = CreateGraphics())
+            // Showing or hiding the scrollbar changes the available width.
+            // Remeasure before positioning newly revealed hints in that case.
+            for (int pass = 0; pass < 2 && (dirty || measuredSize != ClientSize || measuredDpi != g.DpiY); pass++)
             {
-                int width = Math.Max(80, ClientSize.Width - 48 - SystemInformation.VerticalScrollBarWidth);
-                int height = 24;
+                LayoutPasses++;
+                runs.Clear();
+                bool compact = ClientSize.Height < 330 || (blocks.Count >= 4 && ClientSize.Height < 580);
+                margin = Math.Max(18, Math.Min(52, ClientSize.Width * .04f));
+                inset = compact ? 14 : Math.Min(44, Math.Max(24, ClientSize.Height * .075f));
+                textWidth = Math.Max(32, ClientSize.Width - 2 * margin);
+                topicHeight = topicFont.GetHeight(g) + 12;
+                float y = inset;
+                if (!string.IsNullOrEmpty(topic)) y += topicHeight + (compact ? 16 : 28);
+                float spacing = compact ? 7 : 19;
                 foreach (Block block in blocks)
-                    height += (int)Math.Ceiling(block.Marked ? LayoutExample(graphics, block.Text, width, 0, false)
-                        : LayoutPlain(graphics, block, width, 0, false)) + 28;
-                contentHeight = height + 24;
-                if (AutoScrollMinSize.Height != contentHeight)
-                    AutoScrollMinSize = new Size(0, contentHeight);
+                {
+                    if (block.Marked && string.IsNullOrWhiteSpace(block.Text)) continue;
+                    float h = block.Marked ? LayoutExample(g, block.Text, y) : LayoutPlain(g, block, y);
+                    y += h + spacing;
+                }
+                contentHeight = (int)Math.Ceiling(y + inset - spacing);
+                measuredSize = ClientSize;
+                measuredDpi = g.DpiY;
+                dirty = false;
+                int scrollHeight = contentHeight > ClientSize.Height ? contentHeight : 0;
+                if (AutoScrollMinSize.Height != scrollHeight)
+                    AutoScrollMinSize = new Size(0, scrollHeight);
+            }
+            if (resetScroll || scrollToBottomRequested)
+            {
+                int target = scrollToBottomRequested ? Math.Max(0, contentHeight - ClientSize.Height) : 0;
+                if (-AutoScrollPosition.Y != target) AutoScrollPosition = new Point(0, target);
+                resetScroll = scrollToBottomRequested = false;
             }
         }
 
@@ -522,7 +650,9 @@ namespace EnglishDictationTool
             BackgroundAppearance background = null;
             if (appearance != null && backgroundKey != null)
                 appearance.Settings.backgrounds.TryGetValue(backgroundKey, out background);
-            using (Brush fill = new SolidBrush(background == null ? Theme.Background : Color.FromArgb(background.color)))
+            bool fallback = background == null || appearance.HideWallpapers || (background.color == -15987700
+                && !string.IsNullOrEmpty(background.image));
+            using (Brush fill = new SolidBrush(fallback ? Theme.Background : Color.FromArgb(background.color)))
                 e.Graphics.FillRectangle(fill, ClientRectangle);
             if (video != null) { video.Draw(e.Graphics, ClientRectangle); return; }
             if (backgroundImage == null) return;
@@ -550,94 +680,197 @@ namespace EnglishDictationTool
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            e.Graphics.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            int width = Math.Max(80, ClientSize.Width - 48 - SystemInformation.VerticalScrollBarWidth);
-            float y = 24 + AutoScrollPosition.Y;
-            foreach (Block block in blocks)
+            Graphics g = e.Graphics;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            EnsureLayout(g);
+            if (pendingMotion)
             {
-                if (block.Marked)
+                pendingMotion = false;
+                if (Visible && AutoScrollPosition.Y == 0) { motion.Restart(); transition.Start(); }
+            }
+            float offset = AutoScrollPosition.Y;
+            if (!string.IsNullOrEmpty(topic)) DrawTopic(g, offset);
+            if (motion.IsRunning)
+            {
+                double remaining = Math.Max(0, 1d - motion.Elapsed.TotalMilliseconds / Duration);
+                offset += (float)Math.Round(5 * remaining * remaining * remaining);
+            }
+            // Video and motion frames reuse the last measured glyph runs.
+            using (var ink = new SolidBrush(Theme.Text))
+            {
+                foreach (Run r in runs)
                 {
-                    y += LayoutExample(e.Graphics, block.Text, width, y, true) + 28;
-                    continue;
+                    float y = r.Top + offset;
+                    if (y > e.ClipRectangle.Bottom) break;
+                    if (y + r.Height < e.ClipRectangle.Top) continue;
+                    if (ink.Color != r.Color) ink.Color = r.Color;
+                    if (r.Example)
+                    {
+                        g.DrawString(r.Text, r.Font, ink, new PointF(margin + r.Left, y), typed);
+                        if (r.Weight > 0)
+                            g.DrawString(r.Text, r.Font, ink, new PointF(margin + r.Left + r.Weight, y), typed);
+                    }
+                    else
+                        g.DrawString(r.Text, r.Font, ink,
+                            new RectangleF(margin, y, textWidth + 2, r.Height + 2), regular);
                 }
-                y += LayoutPlain(e.Graphics, block, width, y, true) + 28;
             }
         }
 
-        private float LayoutPlain(Graphics graphics, Block block, int width, float top, bool draw)
+        private void DrawTopic(Graphics g, float offset)
+        {
+            Color topicColor = correctionTopic ? UiPalette.Current.Warning : UiPalette.Current.Accent;
+            Color secondary = UiPalette.Current.Muted;
+            BackgroundAppearance bg;
+            if (video == null && backgroundImage == null && appearance != null && !appearance.HideWallpapers && backgroundKey != null
+                && appearance.Settings.backgrounds.TryGetValue(backgroundKey, out bg)
+                && Color.FromArgb(bg.color).GetBrightness() > .57f)
+            {
+                topicColor = ModernUI.Blend(topicColor, Color.Black, .72f);
+                secondary = Color.FromArgb(55, 55, 55);
+            }
+            int x = (int)margin, y = (int)(inset + offset), h = (int)Math.Ceiling(topicHeight);
+            int available = (int)textWidth;
+            int w = Math.Min(available, TextRenderer.MeasureText(g, topic, topicFont).Width + 32);
+            if (y + h < 0 || y > Height || w < 8) return;
+            var old = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var shape = ModernUI.Round(new Rectangle(x, y, w, h), h / 2))
+            using (Brush fill = new SolidBrush(Color.FromArgb(26, topicColor)))
+            using (Brush dot = new SolidBrush(topicColor))
+            {
+                g.FillPath(fill, shape);
+                g.FillEllipse(dot, x + 13, y + (h - 7) / 2, 7, 7);
+            }
+            g.SmoothingMode = old;
+            TextFormatFlags flags = TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter
+                | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis;
+            TextRenderer.DrawText(g, topic, topicFont, new Rectangle(x + 23, y, Math.Max(1, w - 26), h),
+                topicColor, flags);
+            int right = x + available;
+            if (!string.IsNullOrWhiteSpace(position) && available > w + 120)
+            {
+                int countWidth = Math.Min(available - w - 12, TextRenderer.MeasureText(g, position, positionFont).Width + 4);
+                TextRenderer.DrawText(g, position, positionFont, new Rectangle(right - countWidth, y, countWidth, h),
+                    secondary, flags | TextFormatFlags.Right);
+                right -= countWidth + 14;
+            }
+            if (right > x + w + 20)
+                using (var line = new Pen(Color.FromArgb(42, secondary)))
+                    g.DrawLine(line, x + w + 16, y + h / 2, right, y + h / 2);
+        }
+
+        private float LayoutPlain(Graphics g, Block block, float top)
         {
             Font font = FontFor(block.Role);
-            float line = font.GetHeight(graphics), y = 0;
-            using (StringFormat format = new StringFormat(StringFormat.GenericDefault))
-            using (Brush ink = new SolidBrush(Color.FromArgb(StyleFor(block.Role).color)))
+            float line = font.GetHeight(g), height = (float)Math.Ceiling(line * 1.32f), y = 0;
+            Color color = Color.FromArgb(StyleFor(block.Role).color);
+            if (block.Hint && color.ToArgb() == Color.White.ToArgb()) color = UiPalette.Current.Muted;
+            TextAppearance builtIn;
+            if (Original.text.TryGetValue(block.Role, out builtIn) && color.ToArgb() == builtIn.color)
             {
-                format.FormatFlags |= StringFormatFlags.LineLimit;
-                foreach (string paragraph in (block.Text ?? "").Replace("\r", "").Split('\n'))
+                if (block.Role == "correct") color = UiPalette.Current.Accent;
+                if (block.Role == "mastered") color = UiPalette.Current.Goal;
+                if (block.Role == "error") color = UiPalette.Current.Warning;
+            }
+            string content = block.Text.Replace("\r", "");
+            foreach (string paragraph in content.Split('\n'))
+            {
+                if (paragraph.Length == 0) { y += line * .8f; continue; }
+                for (int index = 0; index < paragraph.Length; )
                 {
-                    string remaining = paragraph;
-                    if (remaining.Length == 0) { y += line * 1.45f; continue; }
-                    while (remaining.Length > 0)
+                    int chars, lines;
+                    string segment = MeasureChunk(paragraph, index);
+                    g.MeasureString(segment, font, new SizeF(textWidth, line * 1.25f), regular, out chars, out lines);
+                    int n = SafeBreak(segment, chars);
+                    if (n < segment.Length && InWord(segment[n]) && InWord(segment[n - 1]))
                     {
-                        int chars, lines;
-                        graphics.MeasureString(remaining, font, new SizeF(width, line * 1.25f), format, out chars, out lines);
-                        chars = Math.Max(1, chars);
-                        string part = remaining.Substring(0, Math.Min(chars, remaining.Length));
-                        if (draw) graphics.DrawString(part, font, ink, new RectangleF(24, top + y, width, line * 1.45f), format);
-                        remaining = remaining.Substring(part.Length);
-                        y += line * 1.45f;
+                        int boundary = n;
+                        while (boundary > 0 && InWord(segment[boundary - 1])) boundary--;
+                        if (boundary > 0) n = boundary;
                     }
+                    runs.Add(new Run { Text = segment.Substring(0, n), Font = font, Color = color,
+                        Top = top + y, Height = height });
+                    index += n;
+                    y += height;
                 }
             }
             return y;
         }
 
-        private float LayoutExample(Graphics graphics, string text, int width, float top, bool draw)
+        private static string MeasureChunk(string text, int index)
         {
-            float x = 0, y = 0, lineHeight = FontFor("example").GetHeight(graphics) * 1.3f;
-            using (StringFormat format = (StringFormat)StringFormat.GenericTypographic.Clone())
+            int count = Math.Min(2048, text.Length - index);
+            if (index + count < text.Length && char.IsSurrogatePair(text, index + count - 1)) count--;
+            return text.Substring(index, count);
+        }
+
+        private static bool InWord(char c)
+        {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                || c == '_' || c == '\'' || c == '’' || c == '-' || char.IsDigit(c);
+        }
+
+        private static int SafeBreak(string text, int count)
+        {
+            count = Math.Min(text.Length, Math.Max(1, count));
+            if (count < text.Length && char.IsSurrogatePair(text, count - 1))
+                count = count > 1 ? count - 1 : 2;
+            return count;
+        }
+
+        private float LayoutExample(Graphics g, string text, float top)
+        {
+            float x = 0, y = 0, normal = FontFor("example").GetHeight(g) * 1.3f, line = normal;
+            foreach (Match segment in Regex.Matches(text ?? "", @"\[\[(.*?)\]\]|([^\[]+|\[)", RegexOptions.Singleline))
             {
-                format.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces;
-                foreach (Match segment in Regex.Matches(text ?? "", @"\[\[(.*?)\]\]|([^\[]+|\[)", RegexOptions.Singleline))
+                bool target = segment.Value.StartsWith("[[");
+                string value = target ? segment.Groups[1].Value : segment.Value;
+                string role = target ? "exampleTarget" : "example";
+                Font font = FontFor(role);
+                TextAppearance style = StyleFor(role);
+                float h = font.GetHeight(g) * 1.3f;
+                float weight = target && style.weight > 700 ? (style.weight - 700) / 200f : 0;
+                foreach (Match token in Regex.Matches(value.Replace("\r", ""), @"\n|[^\S\n]+|[^\s]+"))
                 {
-                    bool target = segment.Value.StartsWith("[[");
-                    string value = target ? segment.Groups[1].Value : segment.Value;
-                    string role = target ? "exampleTarget" : "example";
-                    Font font = FontFor(role);
-                    TextAppearance style = StyleFor(role);
-                    foreach (Match token in Regex.Matches(value.Replace("\r", ""), @"\n|[^\S\n]+|[^\s]+"))
+                    string piece = token.Value;
+                    if (piece == "\n") { x = 0; y += line; line = normal; continue; }
+                    for (int index = 0; index < piece.Length; )
                     {
-                        string piece = token.Value;
-                        if (piece == "\n") { x = 0; y += lineHeight; lineHeight = font.GetHeight(graphics) * 1.3f; continue; }
-                        float measured = graphics.MeasureString(piece, font, int.MaxValue, format).Width;
-                        // Split only oversized tokens so large custom fonts cannot clip at the right edge.
-                        IEnumerable<string> pieces = measured > width ? piece.Select(c => c.ToString()) : new[] { piece };
-                        foreach (string part in pieces)
+                        string part = MeasureChunk(piece, index);
+                        float w = g.MeasureString(part, font, int.MaxValue, typed).Width;
+                        if (x > 0 && x + w > textWidth) { x = 0; y += line; line = normal; }
+                        if (w > textWidth)
                         {
-                            float w = graphics.MeasureString(part, font, int.MaxValue, format).Width;
-                            if (x > 0 && x + w > width) { x = 0; y += lineHeight; lineHeight = font.GetHeight(graphics) * 1.3f; }
-                            lineHeight = Math.Max(lineHeight, font.GetHeight(graphics) * 1.3f);
-                            if (draw)
-                            {
-                                using (Brush ink = new SolidBrush(Color.FromArgb(style.color)))
-                                {
-                                    graphics.DrawString(part, font, ink, new PointF(24 + x, top + y), format);
-                                    if (target && style.weight > 700)
-                                        graphics.DrawString(part, font, ink,
-                                            new PointF(24 + x + (style.weight - 700) / 200f, top + y), format);
-                                }
-                            }
+                            int count, lines;
+                            g.MeasureString(part, font, new SizeF(textWidth, h), typed, out count, out lines);
+                            part = part.Substring(0, SafeBreak(part, count));
+                            w = g.MeasureString(part, font, int.MaxValue, typed).Width;
+                        }
+                        if (x > 0 || !string.IsNullOrWhiteSpace(part))
+                        {
+                            line = Math.Max(line, h);
+                            runs.Add(new Run { Text = part, Font = font, Color = Color.FromArgb(style.color),
+                                Left = x, Top = top + y, Height = h, Example = true, Weight = weight });
                             x += w;
                         }
+                        index += part.Length;
                     }
                 }
             }
-            return y + lineHeight;
+            return y + line;
         }
 
         protected override void Dispose(bool disposing)
         {
             if (disposing)
             {
+                StopMotion();
+                transition.Dispose();
+                regular.Dispose();
+                typed.Dispose();
+                topicFont.Dispose();
+                positionFont.Dispose();
                 if (video != null) video.Dispose();
                 foreach (Font font in fonts.Values) font.Dispose();
                 if (backgroundImage != null) backgroundImage.Dispose();

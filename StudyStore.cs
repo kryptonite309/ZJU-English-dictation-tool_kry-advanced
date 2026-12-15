@@ -19,6 +19,8 @@ namespace EnglishDictationTool
         public string examDay { get; set; }
         public string examBook { get; set; }
         public bool reduceMotion { get; set; }
+        public string uiPalette { get; set; }
+        public bool hideWallpapers { get; set; }
         public bool newExample { get; set; }
         public bool newDictation { get; set; }
         public bool newSpelling { get; set; }
@@ -93,7 +95,7 @@ namespace EnglishDictationTool
         {
             return new StudySettings
             {
-                newCount = 20, listCount = 4, problemCount = 15, dailyWordGoal = 20,
+                newCount = 20, listCount = 4, problemCount = 15, dailyWordGoal = 20, uiPalette = "mono",
                 randomExtraction = false, fuzzyAnswers = false,
                 newExample = false, newDictation = false, newSpelling = true,
                 listExample = false, listDictation = false, listSpelling = true,
@@ -215,7 +217,50 @@ namespace EnglishDictationTool
     {
         // Only the selected list and one learning record may be rewound. The
         // two JSON strings below are for pre-2.0 snapshots read from disk.
-        public StudyList listBefore { get; set; }
+        // Keep the frozen JSON of the previous question until the user actually
+        // asks to undo or rename a book. The public on-disk property is unchanged.
+        private StudyList expanded;
+        internal string frozenList;
+        internal bool HasList { get { return frozenList != null || expanded != null; } }
+        public StudyList listBefore
+        {
+            get
+            {
+                if (frozenList != null)
+                {
+                    expanded = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }
+                        .Deserialize<StudyList>(frozenList);
+                    frozenList = null;
+                }
+                return expanded;
+            }
+            set { expanded = value; frozenList = null; }
+        }
+
+        private string header;
+        internal void AppendTo(List<string> output, JavaScriptSerializer json)
+        {
+            if (!HasList)
+            {
+                output.Add(json.Serialize(this));
+                return;
+            }
+            if (frozenList == null)
+            {
+                frozenList = json.Serialize(expanded);
+                expanded = null;
+            }
+            // All fields except listBefore are fixed when the action commits.
+            if (header == null)
+            {
+                string meta = json.Serialize(new { recordBefore, recentBefore, masteredBefore,
+                    stateBefore, notebooksBefore, learningAfter, word, mode, listId });
+                header = meta.Substring(0, meta.Length - 1) + ",\"listBefore\":";
+            }
+            output.Add(header);
+            output.Add(frozenList);
+            output.Add("}");
+        }
         public NotebookRecord recordBefore { get; set; }
         public List<WordEntry> recentBefore { get; set; }
         public Dictionary<string, bool> masteredBefore { get; set; }
@@ -275,7 +320,7 @@ namespace EnglishDictationTool
         {
             // A 1.x reader restores entire snapshots. Never expose a partial
             // undo frame to that reader, even during a downgrade.
-            if (!undo.Any(x => x.listBefore != null)) return this;
+            if (!undo.Any(x => x.HasList)) return this;
             StudyState copy = (StudyState)MemberwiseClone();
             copy.undoV2 = undo;
             copy.undo = new List<StudyUndo>();
@@ -637,6 +682,7 @@ namespace EnglishDictationTool
             return vocabularyPartsOfSpeech;
         }
 
+        internal string ProjectRoot { get { return root; } }
         public StudySettings Settings { get { return state.settings; } }
         public void UpdateSettings(StudySettings settings)
         {
@@ -796,6 +842,7 @@ namespace EnglishDictationTool
         private static void NormalizeSettings(StudySettings settings)
         {
             if (settings == null) return;
+            if (string.IsNullOrWhiteSpace(settings.uiPalette)) settings.uiPalette = "mono";
             if (settings.dailyWordGoal < 1 || settings.dailyWordGoal > 9999) settings.dailyWordGoal = 20;
             if (settings.favoriteKey == 0) settings.favoriteKey = (int)(System.Windows.Forms.Keys.Control
                 | System.Windows.Forms.Keys.L);
@@ -1212,7 +1259,8 @@ namespace EnglishDictationTool
             // Undo is scoped to the selected module, including snapshots from 1.x.
             state.undo.RemoveAll(x => x.listId != list.id);
             if (list.phase == "quiz" && !list.paused) RebuildPendingTasks(list);
-            Save();
+            // Only the selected list, active id and undo stack can change here.
+            SaveList(list);
             return Active;
         }
 
@@ -1248,17 +1296,19 @@ namespace EnglishDictationTool
 
         private void RebuildPendingTasks(StudyList list)
         {
+            liveRows.Clear();
             list.tasks.Clear();
             list.retries.Clear();
             list.taskCursor = 0;
             bool example = ModeEnabled(list.kind, "example");
             bool dictation = ModeEnabled(list.kind, "dictation");
             bool spelling = ModeEnabled(list.kind, "spelling");
+            var priorByWord = (list.history ?? new List<StudyTask>()).Where(x => x != null && x.word != null)
+                .ToLookup(x => x.word);
             foreach (StudyItem item in OrderedItems(list))
             {
                 if (item.mastered || item.released || notebooks.GetNotebook(item.word) == Notebooks.Mastered) continue;
-                List<StudyTask> itemHistory = (list.history ?? new List<StudyTask>())
-                    .Where(x => x.word.Equals(item.word)).ToList();
+                IEnumerable<StudyTask> itemHistory = priorByWord[item.word];
                 List<ExampleQuestion> questions = ExampleCloze.Questions(item.word);
                 bool exampleDone = ExamplesComplete(item.word, itemHistory);
                 bool dictationDone = itemHistory.Any(x => x.mode == "dictation"
@@ -1449,6 +1499,7 @@ namespace EnglishDictationTool
                     if (notebooks.GetNotebook(task.word) == Notebooks.Mastered)
                     {
                         StudyItem item = list.items.First(x => x.word.Equals(task.word));
+                        liveRows.Remove(item);
                         item.mastered = true;
                         ClearTaskDraft(list);
                         list.taskCursor++;
@@ -1475,6 +1526,8 @@ namespace EnglishDictationTool
             if (task == null || task.mode != "example") return null;
             if (EnsureExampleTask(task)) return null;
             StudyItem item = Active.items.First(x => x.word.Equals(task.word));
+            liveRows.Remove(item);
+            liveRows.Remove(task);
             item.exampleComplete = true;
             task.skipped = true;
             task.notebookCounted = true;
@@ -1501,9 +1554,10 @@ namespace EnglishDictationTool
             bool correct = IsCorrect(task.word, input, task.mode, task.exampleAnswers);
             string expectedAnswer = ExpectedAnswer(task);
             bool eligible = !task.replay && task.attempt == 0;
-            bool alreadyCounted = list.history.Any(x => x != null && x.word != null
-                && DataLoader.WordKey(x.word) == DataLoader.WordKey(task.word)
-                && x.mode == task.mode && x.notebookCounted);
+            string key = DataLoader.WordKey(task.word);
+            bool alreadyCounted = eligible && list.history.Any(x => x != null && x.notebookCounted
+                && x.mode == task.mode && x.word != null && DataLoader.WordKey(x.word) == key);
+            liveRows.Remove(task);
             task.attempt++;
             task.answeredAt = now;
             task.correct = correct;
@@ -1530,6 +1584,7 @@ namespace EnglishDictationTool
             result.CorrectAnswer = expectedAnswer;
             list.history.Add(CopyHistoryTask(task));
             StudyItem item = list.items.First(x => x.word.Equals(task.word));
+            liveRows.Remove(item);
             if (item.firstAnsweredAt == DateTime.MinValue) item.firstAnsweredAt = now;
             if (correct)
             {
@@ -1707,7 +1762,8 @@ namespace EnglishDictationTool
             bool example = ModeEnabled(list.kind, "example");
             bool dictation = ModeEnabled(list.kind, "dictation");
             bool spelling = ModeEnabled(list.kind, "spelling");
-            List<StudyTask> history = list.history ?? new List<StudyTask>();
+            var history = (list.history ?? new List<StudyTask>()).Where(x => x != null && x.word != null)
+                .ToLookup(x => DataLoader.WordKey(x.word));
             for (int index = 0; index < list.items.Count; index++)
             {
                 StudyItem item = list.items[index];
@@ -1720,8 +1776,7 @@ namespace EnglishDictationTool
                     if (mastered || index < list.previewCursor) progress.completed++;
                 }
                 if (mastered) continue;
-                List<StudyTask> wordHistory = history.Where(x => x != null && x.word != null
-                    && DataLoader.WordKey(x.word) == DataLoader.WordKey(item.word)).ToList();
+                var wordHistory = history[DataLoader.WordKey(item.word)];
                 if (example)
                 {
                     List<ExampleQuestion> questions = ExampleCloze.Questions(item.word);
@@ -1754,11 +1809,15 @@ namespace EnglishDictationTool
                 && !string.IsNullOrWhiteSpace(task.examplePrompt))
             {
                 if (task.exampleAnswers == null || task.exampleAnswers.Count == 0)
+                {
+                    liveRows.Remove(task);
                     task.exampleAnswers = new List<string> { task.exampleAnswer };
+                }
                 return true;
             }
             ExampleQuestion question = ExampleCloze.First(task.word);
             if (question == null) return false;
+            liveRows.Remove(task);
             task.examplePrompt = question.prompt;
             task.exampleAnswer = question.answer;
             task.exampleAnswers = new List<string>(question.answers);
@@ -1780,7 +1839,7 @@ namespace EnglishDictationTool
             if (state.settings.undoLimit <= 0) return null;
             var frame = new StudyUndo
             {
-                listBefore = Deserialize<StudyList>(Serialize(Active)),
+                frozenList = EncodeLiveList(Active),
                 recordBefore = notebooks.CopyRecord(word),
                 recentBefore = new List<WordEntry>(notebooks.RecentWords),
                 word = word, mode = mode, listId = state.activeListId
@@ -1801,7 +1860,7 @@ namespace EnglishDictationTool
 
         private void RestoreLearning(StudyUndo frame)
         {
-            if (frame.listBefore != null)
+            if (frame.HasList)
                 notebooks.RestoreLearningRecord(frame.word, frame.recordBefore, frame.recentBefore);
             else notebooks.RestoreOneFromSnapshot(frame.word, frame.notebooksBefore);
         }
@@ -1816,7 +1875,7 @@ namespace EnglishDictationTool
             if (UndoCount == 0) return null;
             StudyUndo frame = state.undo[state.undo.Count - 1];
             if (notebooks.LearningStamp(frame.word) != frame.learningAfter) return null;
-            StudyState before = frame.listBefore == null ? Deserialize<StudyState>(frame.stateBefore) : null;
+            StudyState before = !frame.HasList ? Deserialize<StudyState>(frame.stateBefore) : null;
             StudyList target = frame.listBefore ?? before.lists.FirstOrDefault(x => x.id == frame.listId);
             if (target == null) return null;
             StudyList settled = state.lists.FirstOrDefault(x => x.id == frame.listId && x.status == "settled");
@@ -2063,13 +2122,70 @@ namespace EnglishDictationTool
             if (state.activeListId == list.id) state.activeListId = null;
         }
 
-        // Keep the 1.x JSON layout. During an answer only one list changes.
-        // A full save (settings, mastery, edits, imports) drops every cached value.
+        // The live list's header (cursor, draft, hints, time) changes often.
+        // Its item/task rows only change on answers, skips and task rebuilds.
+        // Cache rows for one list only; full edits always drop the cache.
+        private StudyList liveList;
+        private readonly Dictionary<object, string> liveRows = new Dictionary<object, string>();
         private readonly Dictionary<StudyList, string> savedLists = new Dictionary<StudyList, string>();
+        private readonly HashSet<StudyList> changedLists = new HashSet<StudyList>();
         private string savedWords;
+
+        private void AppendRows<T>(List<string> output, List<T> rows, JavaScriptSerializer json) where T : class
+        {
+            if (rows == null) { output.Add("null"); return; }
+            output.Add("[");
+            for (int i = 0; i < rows.Count; i++)
+            {
+                if (i > 0) output.Add(",");
+                T row = rows[i];
+                if (row == null) { output.Add("null"); continue; }
+                string encoded;
+                if (!liveRows.TryGetValue(row, out encoded))
+                    liveRows[row] = encoded = json.Serialize(row);
+                output.Add(encoded);
+            }
+            output.Add("]");
+        }
+
+        private string EncodeLiveList(StudyList list)
+        {
+            if (list != liveList)
+            {
+                liveRows.Clear();
+                liveList = list;
+            }
+            var json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+            string header = json.Serialize(new { list.id, list.kind, list.createdAt, list.studyDate, list.lastActiveStudyDate,
+                list.status, list.phase, list.sourceListIds, list.previewCursor, list.previewStage,
+                list.taskCursor, list.questionOrderSeed, list.paused, list.pausedInput, list.pausedRevealStage,
+                list.pausedPreviewReviewIndex, list.pausedQuizReviewIndex, list.activeMilliseconds, list.feedback });
+            var output = new List<string>();
+            output.Add(header.Substring(0, header.Length - 1));
+            output.Add(",\"items\":"); AppendRows(output, list.items, json);
+            output.Add(",\"tasks\":"); AppendRows(output, list.tasks, json);
+            output.Add(",\"retries\":"); AppendRows(output, list.retries, json);
+            output.Add(",\"history\":"); AppendRows(output, list.history, json);
+            output.Add("}");
+            return string.Concat(output.ToArray());
+        }
+
+        private static void AppendUndo(List<string> output, List<StudyUndo> frames, JavaScriptSerializer json)
+        {
+            if (frames == null) { output.Add("null"); return; }
+            output.Add("[");
+            for (int i = 0; i < frames.Count; i++)
+            {
+                if (i > 0) output.Add(",");
+                frames[i].AppendTo(output, json);
+            }
+            output.Add("]");
+        }
 
         public void Save()
         {
+            liveList = null;
+            liveRows.Clear();
             savedLists.Clear();
             savedWords = null;
             QueueSave();
@@ -2078,7 +2194,7 @@ namespace EnglishDictationTool
         internal void SaveList(StudyList changed)
         {
             if (changed == null) { Save(); return; }
-            savedLists.Remove(changed);
+            changedLists.Add(changed);
             QueueSave();
         }
 
@@ -2089,31 +2205,41 @@ namespace EnglishDictationTool
                 StudyState disk = state.ForDisk();
                 var json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
                 if (savedWords == null) savedWords = json.Serialize(disk.words);
-                var content = new StringBuilder(savedWords.Length + 4096);
-                content.Append("{\"version\":").Append(json.Serialize(disk.version));
-                content.Append(",\"settings\":"); json.Serialize(disk.settings, content);
-                content.Append(",\"words\":").Append(savedWords);
-                content.Append(",\"lists\":[");
+                // Concatenate references once, without a second document-sized
+                // UTF-16 buffer while the synchronous journal is being written.
+                var content = new List<string>(disk.lists.Count * 2 + 48) {
+                    "{\"version\":", json.Serialize(disk.version), ",\"settings\":",
+                    json.Serialize(disk.settings), ",\"words\":", savedWords, ",\"lists\":["
+                };
                 string folder = Path.Combine(root, "study_lists");
                 Directory.CreateDirectory(folder);
                 for (int i = 0; i < disk.lists.Count; i++)
                 {
                     StudyList list = disk.lists[i];
-                    string value;
-                    bool changed = !savedLists.TryGetValue(list, out value);
-                    if (changed) savedLists[list] = value = json.Serialize(list);
-                    if (i != 0) content.Append(',');
-                    content.Append(value);
-                    if (list.kind != "new") continue;
+                    string previous;
+                    bool changed = !savedLists.TryGetValue(list, out previous) || changedLists.Contains(list);
+                    string value = previous;
+                    if (changed) savedLists[list] = value = list.id == disk.activeListId || list == liveList
+                        ? EncodeLiveList(list) : json.Serialize(list);
+                    if (i != 0) content.Add(",");
+                    content.Add(value);
+                    // A full Save or the first save after loading verifies all
+                    // exports. On ordinary questions only check the live lists.
+                    if (list.kind != "new" || (!changed && list.id != disk.activeListId)) continue;
                     string path = Path.Combine(folder, list.id + ".json");
-                    if (!File.Exists(path) || (changed && File.ReadAllText(path, Encoding.UTF8) != value))
+                    // A changed value must be published anyway. A cached equal
+                    // value is no proof that the export on disk is still intact.
+                    if ((previous != null && previous != value) || !File.Exists(path)
+                        || File.ReadAllText(path, Encoding.UTF8) != value)
                         ProgressFiles.Stage(path, value);
                 }
-                content.Append("],\"priorityWords\":"); json.Serialize(disk.priorityWords, content);
-                content.Append(",\"undo\":"); json.Serialize(disk.undo, content);
-                content.Append(",\"undoV2\":"); json.Serialize(disk.undoV2, content);
-                content.Append(",\"activeListId\":"); json.Serialize(disk.activeListId, content);
-                ProgressFiles.Stage(statePath, content.Append('}').ToString());
+                changedLists.Clear();
+                content.Add("],\"priorityWords\":"); content.Add(json.Serialize(disk.priorityWords));
+                content.Add(",\"undo\":"); AppendUndo(content, disk.undo, json);
+                content.Add(",\"undoV2\":"); AppendUndo(content, disk.undoV2, json);
+                content.Add(",\"activeListId\":"); content.Add(json.Serialize(disk.activeListId));
+                content.Add("}");
+                ProgressFiles.Stage(statePath, string.Concat(content.ToArray()));
             }, delegate { if (Changed != null) Changed(this, EventArgs.Empty); });
         }
 

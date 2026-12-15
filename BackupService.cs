@@ -364,8 +364,20 @@ namespace EnglishDictationTool
                 || Names.Equals(name, "wrong_words.pre-migration.json");
         }
 
+        private void CheckSnapshotScope(Snapshot selected)
+        {
+            // Do not import a non-isolated executable or replace the marker
+            // when a backup from another installation is copied here by hand.
+            const string marker = "isolated-build.txt";
+            string expected;
+            selected.Files.TryGetValue(marker, out expected);
+            string local = CurrentHash(marker);
+            if (expected != local) throw new InvalidDataException("备份与当前安装的隔离标记不一致，已停止恢复。");
+        }
+
         private RestorePlan Plan(Snapshot selected, Snapshot safety)
         {
+            CheckSnapshotScope(selected);
             var plan = new RestorePlan { Selected = selected, Safety = safety };
             foreach (string record in Records)
             {
@@ -471,6 +483,7 @@ namespace EnglishDictationTool
         private Snapshot Preflight(string directory)
         {
             Snapshot selected = Inspect(directory);
+            CheckSnapshotScope(selected);
             foreach (string name in Records.Concat(OptionalPractice))
             {
                 if (OptionalPractice.Contains(name, Names) && !selected.Files.ContainsKey(name)) continue;

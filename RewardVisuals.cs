@@ -8,10 +8,10 @@ namespace EnglishDictationTool
 {
     internal static class RewardVisuals
     {
-        internal static readonly Color Mint = Color.FromArgb(111, 231, 188);
-        internal static readonly Color Gold = Color.FromArgb(255, 208, 119);
-        internal static readonly Color Ink = Color.FromArgb(10, 25, 26);
-        internal static readonly Color Subtle = Color.FromArgb(169, 182, 196);
+        internal static Color Accent { get { return UiPalette.Current.Accent; } }
+        internal static Color Goal { get { return UiPalette.Current.Goal; } }
+        internal static Color Ink { get { return UiPalette.Current.OnAccent; } }
+        internal static Color Subtle { get { return UiPalette.Current.Muted; } }
 
         internal static void Fill(Graphics g, Rectangle rect, int radius, Color color)
         {
@@ -48,7 +48,7 @@ namespace EnglishDictationTool
 
         internal static void Track(Graphics g, Rectangle rect, double fraction, Color accent)
         {
-            Fill(g, rect, rect.Height / 2, Color.FromArgb(49, 61, 70));
+            Fill(g, rect, rect.Height / 2, UiPalette.Current.Track);
             rect.Width = (int)Math.Round(rect.Width * Math.Max(0, Math.Min(1, fraction)));
             Fill(g, rect, rect.Height / 2, accent);
         }
@@ -57,22 +57,64 @@ namespace EnglishDictationTool
     // Live in the existing footer. No popup, new window, delayed navigation or focus change.
     internal sealed class ModernProgressBar : Control
     {
-        private readonly Timer timer = new Timer { Interval = 32 };
+        private const int TravelMs = 225, HighlightMs = 360;
+        private const TextFormatFlags TextFlags = TextFormatFlags.VerticalCenter |
+            TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+        private readonly Timer timer = new Timer { Interval = 16 };
         private readonly Stopwatch clock = new Stopwatch();
-        private int completed, total, run;
+        private int completed, total;
+        private double origin;
+        private Form motionOwner;
         private GoalProgress goal;
-        private bool corrected, milestone, justReached;
-        private string result = "";
+        private string result = "", detail = "";
+        private bool incorrect, celebrated;
+        private Font strong, normal;
+
         public int Completed
         {
             get { return completed; }
-            set { completed = Math.Max(0, value); Invalidate(); }
+            set
+            {
+                int count = Math.Max(0, value);
+                if (completed == count) return;
+                completed = count;
+                Invalidate();
+            }
         }
         public int Total
         {
             get { return total; }
-            set { total = Math.Max(0, value); Invalidate(); }
+            set
+            {
+                int count = Math.Max(0, value);
+                if (total == count) return;
+                total = count;
+                Invalidate();
+            }
         }
+
+        private double Fraction { get { return total == 0 ? 0 : Math.Min(1d, completed / (double)total); } }
+        private double DisplayedFraction
+        {
+            get
+            {
+                if (!clock.IsRunning) return Fraction;
+                double t = Math.Max(0d, 1d - clock.Elapsed.TotalMilliseconds / TravelMs);
+                return Fraction + (origin - Fraction) * t * t * t;
+            }
+        }
+
+        private bool CanAnimate()
+        {
+            return Visible && IsHandleCreated && !IsDisposed && motionOwner != null
+                && motionOwner.Visible && motionOwner.WindowState != FormWindowState.Minimized;
+        }
+
+        private void OwnerChanged(object sender, EventArgs args)
+        {
+            if (!CanAnimate()) StopMotion();
+        }
+
         public ModernProgressBar()
         {
             Height = 54;
@@ -82,7 +124,7 @@ namespace EnglishDictationTool
                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             timer.Tick += delegate
             {
-                if (clock.ElapsedMilliseconds >= 900 || !Visible) StopMotion();
+                if (clock.ElapsedMilliseconds >= HighlightMs || !CanAnimate()) StopMotion();
                 Invalidate();
             };
         }
@@ -91,38 +133,145 @@ namespace EnglishDictationTool
         {
             StopMotion();
             goal = current;
-            run = 0; result = "";
-            corrected = milestone = justReached = false;
+            result = detail = "";
+            incorrect = celebrated = false;
             AccessibleName = "学习进度";
+            Invalidate();
+        }
+
+        public void ShowIncorrect(GoalProgress current)
+        {
+            StopMotion();
+            goal = current;
+            incorrect = true;
+            celebrated = false;
+            result = "待订正";
+            detail = "";
+            AccessibleName = "回答有误，待订正" + (goal == null ? "" : "，" + goal.Label);
             Invalidate();
         }
 
         public void ShowResult(GoalProgress prior, GoalProgress current, int streak, bool retry, bool reduceMotion)
         {
-            ResetFeedback(current);
-            run = Math.Max(1, streak);
-            corrected = retry;
-            milestone = run % 5 == 0;
-            justReached = current.Reached && (prior == null || !prior.Reached || prior.Day != current.Day);
-            string first = justReached && corrected ? "订正成功  ·  今日达标"
-                : justReached ? "今日目标达成" : corrected ? "订正成功"
-                : milestone ? "一鼓作气" : "答对了";
-            result = first + (run > 1 ? "   ·   连对 " + run + " 题" : "");
-            AccessibleName = result + "，" + current.Label;
-            if (!reduceMotion && Visible) { clock.Restart(); timer.Start(); }
+            // The two session views set their new counts immediately after this call.
+            // On fast submits, resume from the in-flight position, never queue effects.
+            origin = DisplayedFraction;
+            goal = current;
+            incorrect = false;
+            bool reached = goal != null && goal.Reached && (prior == null || !prior.Reached || prior.Day != goal.Day);
+            celebrated = reached || (streak > 0 && streak % 5 == 0);
+            result = retry ? "订正成功" : "上题正确";
+            detail = reached ? "今日达标" : streak > 1 ? "连对 " + streak + " 题" : "";
+            AccessibleName = result + (detail.Length > 0 ? "，" + detail : "") + (goal == null ? "" : "，" + goal.Label);
+            StopMotion();
+            if (!reduceMotion)
+            {
+                motionOwner = FindForm();
+                if (CanAnimate())
+                {
+                    // WinForms can hide the entire window without raising VisibleChanged on a child.
+                    motionOwner.VisibleChanged += OwnerChanged;
+                    motionOwner.SizeChanged += OwnerChanged;
+                    clock.Restart();
+                    timer.Start();
+                }
+                else motionOwner = null;
+            }
             Invalidate();
         }
 
-        private void StopMotion() { timer.Stop(); clock.Reset(); }
+        private void StopMotion()
+        {
+            timer.Stop();
+            clock.Reset();
+            if (motionOwner == null) return;
+            motionOwner.VisibleChanged -= OwnerChanged;
+            motionOwner.SizeChanged -= OwnerChanged;
+            motionOwner = null;
+        }
         protected override void OnVisibleChanged(EventArgs e)
         {
             base.OnVisibleChanged(e);
             if (!Visible) StopMotion();
         }
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            StopMotion();
+            base.OnHandleDestroyed(e);
+        }
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { timer.Dispose(); clock.Stop(); }
+            if (disposing)
+            {
+                StopMotion();
+                timer.Dispose();
+                if (strong != null) strong.Dispose();
+                if (normal != null) normal.Dispose();
+            }
             base.Dispose(disposing);
+        }
+
+        private void SetFonts(int pixels)
+        {
+            if (strong != null && strong.Size == pixels) return;
+            if (strong != null) strong.Dispose();
+            if (normal != null) normal.Dispose();
+            strong = new Font("Microsoft YaHei UI", pixels, FontStyle.Bold, GraphicsUnit.Pixel);
+            normal = new Font("Microsoft YaHei UI", pixels - 1, FontStyle.Regular, GraphicsUnit.Pixel);
+        }
+
+        private static int Measure(Graphics g, string text, Font font)
+        {
+            return TextRenderer.MeasureText(g, text, font, new Size(int.MaxValue, int.MaxValue), TextFlags).Width;
+        }
+
+        private int DrawResult(Graphics g, int available, int height, int px, Color accent, float pulse)
+        {
+            if (available <= 0) return 0;
+            if (result.Length == 0)
+            {
+                int span = Math.Min(available, Measure(g, "本轮进度", normal) + 2);
+                TextRenderer.DrawText(g, "本轮进度", normal, new Rectangle(0, 0, span, height),
+                    RewardVisuals.Subtle, TextFlags | TextFormatFlags.EndEllipsis);
+                return span;
+            }
+            int mid = height / 2;
+            int radius = Math.Min(px * 3 / 5, mid - 3);
+            int inset = radius + 2, left = 2 * radius + inset + 8;
+            int baseWidth = Measure(g, result, strong) + left + inset;
+            int extra = detail.Length > 0 ? Measure(g, detail, normal) + 24 : 0;
+            if (baseWidth + extra > available) extra = 0;
+            if (baseWidth > available) { baseWidth -= left - 4; left = 4; }
+            int width = Math.Min(available, baseWidth + extra);
+            RewardVisuals.Fill(g, new Rectangle(0, 1, width, height - 2), 10,
+                Color.FromArgb((int)(28 + 38 * pulse), accent));
+            if (left > 4)
+            {
+                int cx = radius + inset;
+                if (incorrect)
+                {
+                    using (var brush = new SolidBrush(accent))
+                        g.FillEllipse(brush, cx - radius, mid - radius, radius * 2, radius * 2);
+                    using (var pen = new Pen(RewardVisuals.Ink, Math.Max(1.5f, radius * .21f)))
+                    {
+                        pen.StartCap = pen.EndCap = LineCap.Round;
+                        g.DrawLine(pen, cx, mid - radius * .47f, cx, mid + .10f * radius);
+                        g.DrawLine(pen, cx, mid + .49f * radius, cx, mid + .51f * radius);
+                    }
+                }
+                else RewardVisuals.Check(g, cx, mid, radius + pulse * 1.5f, accent);
+            }
+            TextRenderer.DrawText(g, result, strong,
+                new Rectangle(left, 0, Math.Max(1, width - left), height), accent,
+                TextFlags | TextFormatFlags.EndEllipsis);
+            if (extra > 0)
+            {
+                using (var line = new Pen(Color.FromArgb(92, accent)))
+                    g.DrawLine(line, baseWidth, mid - px / 2, baseWidth, mid + px / 2);
+                TextRenderer.DrawText(g, detail, normal, new Rectangle(baseWidth + 12, 0, extra - 12, height),
+                    accent, TextFlags);
+            }
+            return width;
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -131,33 +280,39 @@ namespace EnglishDictationTool
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Parent == null ? Theme.Background : Parent.BackColor);
-            int n = Math.Min(total, completed);
-            double fraction = total == 0 ? 0 : n / (double)total;
-            int textHeight = Math.Max(20, Height - 14);
-            int mid = textHeight / 2;
-            int px = Math.Min(18, Math.Max(13, Math.Min(textHeight / 2, Width / 47)));
-            float pulse = timer.Enabled ? (float)Math.Max(0, 1 - clock.ElapsedMilliseconds / 900d) : 0;
-            Color accent = justReached || milestone ? RewardVisuals.Gold : RewardVisuals.Mint;
-            if (run > 0)
+            int barHeight = Math.Min(8, Math.Max(3, Height / 6));
+            int textHeight = Height - barHeight - 6;
+            float pulse = clock.IsRunning ? (float)Math.Max(0, 1 - clock.Elapsed.TotalMilliseconds / HighlightMs) : 0;
+            Color accent = incorrect ? UiPalette.Current.Warning : celebrated ? RewardVisuals.Goal : RewardVisuals.Accent;
+            RewardVisuals.Track(g, new Rectangle(1, Height - barHeight - 2, Width - 2, barHeight),
+                DisplayedFraction, ModernUI.Blend(RewardVisuals.Accent, accent, pulse));
+            if (textHeight < 14) return;
+
+            int px = Math.Min(18, Math.Max(12, Math.Min(textHeight / 2, Width / 39)));
+            SetFonts(px);
+            // Counts and result are final from the first frame. Only the rail and accent move.
+            string percent = (total == 0 ? 0 : Math.Min(total, completed) * 100L / total) + "%";
+            string count = Math.Min(total, completed) + " / " + total;
+            int percentageWidth = Measure(g, "100%", strong) + 2;
+            int right = Width - percentageWidth;
+            TextRenderer.DrawText(g, percent, strong, new Rectangle(right, 0, percentageWidth, textHeight),
+                Fraction == 1d ? RewardVisuals.Goal : RewardVisuals.Accent, TextFlags | TextFormatFlags.Right);
+            int countWidth = Measure(g, count, normal) + 2;
+            if (right - countWidth > 145)
             {
-                int badgeWidth = Math.Min(Width * 43 / 100, (result.Length + 2) * px + 25);
-                RewardVisuals.Fill(g, new Rectangle(0, 1, badgeWidth, textHeight - 2), 10,
-                    Color.FromArgb((int)(24 + pulse * 55), accent));
-                RewardVisuals.Check(g, 20, mid, Math.Min(11, mid - 2) + 2 * pulse, accent);
-                RewardVisuals.DrawText(g, result, new Rectangle(40, 0, badgeWidth - 45, textHeight),
-                    px, accent, true, TextFormatFlags.Left);
+                right -= countWidth + 14;
+                TextRenderer.DrawText(g, count, normal, new Rectangle(right, 0, countWidth, textHeight),
+                    Theme.Text, TextFlags | TextFormatFlags.Right);
             }
-            else RewardVisuals.DrawText(g, "本轮进度", new Rectangle(0, 0, Width / 3, textHeight),
-                px, RewardVisuals.Subtle, false, TextFormatFlags.Left);
-            if (goal != null && Width >= 650)
-            {
-                RewardVisuals.DrawText(g, goal.Label, new Rectangle(Width * 43 / 100, 0, Width * 31 / 100, textHeight),
-                    px - 1, goal.Reached ? RewardVisuals.Gold : RewardVisuals.Subtle, goal.Reached);
-            }
-            RewardVisuals.DrawText(g, n + " / " + total + "     " + (int)(fraction * 100) + "%",
-                new Rectangle(Width / 2, 0, Width / 2 - 3, textHeight), px, Theme.Text, true, TextFormatFlags.Right);
-            RewardVisuals.Track(g, new Rectangle(1, Height - 10, Width - 2, 8), fraction,
-                ModernUI.Blend(RewardVisuals.Mint, accent, pulse));
+            int left = DrawResult(g, right - 12, textHeight, px, accent, pulse);
+            if (goal == null) return;
+            string label = goal.Reached && celebrated
+                ? "今日答对   " + goal.Words + " / " + goal.Target + " 词" : goal.Label;
+            int goalWidth = Measure(g, label, normal) + 2;
+            if (right - left < goalWidth + 36) return;
+            int centerX = Math.Max(left + 18, Math.Min((Width - goalWidth) / 2, right - goalWidth - 18));
+            TextRenderer.DrawText(g, label, normal, new Rectangle(centerX, 0, goalWidth, textHeight),
+                goal.Reached ? RewardVisuals.Goal : RewardVisuals.Subtle, TextFlags);
         }
     }
 }

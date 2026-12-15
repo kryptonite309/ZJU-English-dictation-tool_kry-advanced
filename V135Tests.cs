@@ -13,76 +13,165 @@ namespace EnglishDictationTool
         public static int Run(string outputDirectory)
         {
             Directory.CreateDirectory(outputDirectory);
-            string fixture = Path.Combine(outputDirectory, "fixture");
+            string fixture = Path.Combine(outputDirectory, "guide-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(fixture);
             List<string> failures = new List<string>();
 
-            OnboardingProgressStore progressStore = new OnboardingProgressStore(fixture);
-            OnboardingProgress initial = progressStore.Load();
-            if (initial.completed || initial.step != 0) failures.Add("new onboarding state");
-            initial.step = 4;
-            progressStore.Save(initial);
-            OnboardingProgress resumed = progressStore.Load();
-            if (resumed.completed || resumed.step != 4) failures.Add("resume onboarding step");
+            // Keep the exact 1.3.5 revision-2 checkpoint available on downgrade.
+            var progressStore = new OnboardingProgressStore(fixture);
+            string progressFile = Path.Combine(fixture, "onboarding_state.json");
+            var initial = progressStore.Load();
+            if (initial.completed || initial.step != 0) failures.Add("new tutorial state");
+            var json = new JavaScriptSerializer();
+            for (int i = 0; i < 21; i++)
+            {
+                File.WriteAllText(progressFile, json.Serialize(new {
+                    version = "1.3.5", revision = 2, step = i, completed = false, skipped = false
+                }), new UTF8Encoding(false));
+                var progress = progressStore.Load();
+                int expected = i == 0 ? 0 : i < 4 ? 1 : i < 8 ? 2 : i < 13 ? 3 : 4;
+                if (progress.completed || progress.step != expected) failures.Add("legacy checkpoint " + i);
+                progressStore.Save(progress);
+                var saved = json.Deserialize<OnboardingProgress>(File.ReadAllText(progressFile));
+                if (saved.revision != 2 || saved.step != i || saved.quickStep != expected
+                    || progressStore.Load().step != expected) failures.Add("checkpoint roundtrip " + i);
+            }
+
+            foreach (bool skipped in new[] { false, true })
+            {
+                var raw = json.Serialize(new { version = "1.3.5", revision = 2, step = 20, completed = true, skipped });
+                File.WriteAllText(progressFile, raw, new UTF8Encoding(false));
+                var progress = progressStore.Load();
+                if (!progress.completed || progress.skipped != skipped || File.ReadAllText(progressFile) != raw)
+                    failures.Add("preserve legacy completion " + skipped);
+            }
+            File.WriteAllText(progressFile, "{\"version\":\"1.3.5\",\"completed\":true,\"step\":8}");
+            if (progressStore.Load().completed) failures.Add("reset legacy automatic tour");
+            File.WriteAllText(progressFile, "{\"version\":\"future\",\"revision\":10}");
+            if (!progressStore.Load().completed) failures.Add("newer tutorial state overwritten");
+
+            var steps = OnboardingController.StepsForTests();
+            var targets = new[] { "mode_wheel", "example", "phrase", "settings", "tab:自由练习" };
+            if (steps.Length != OnboardingController.StepCount || steps.Length != targets.Length)
+                failures.Add("tutorial step count");
+            var chapters = new HashSet<int>();
+            for (int i = 0; i < steps.Length; i++)
+            {
+                if (steps[i].Target != targets[i] || string.IsNullOrWhiteSpace(steps[i].Path))
+                    failures.Add("tutorial destination " + i);
+                chapters.Add(steps[i].Chapter);
+                initial.step = i;
+                progressStore.Save(initial);
+                if (progressStore.Load().step != i) failures.Add("resume step " + i);
+            }
+            if (chapters.Count != OnboardingController.ChapterCount) failures.Add("tutorial chapter count");
             initial.completed = true;
             progressStore.Save(initial);
-            if (!progressStore.Load().completed) failures.Add("complete onboarding state");
+            if (!progressStore.Load().completed) failures.Add("complete tutorial");
 
-            string legacyFixture = Path.Combine(outputDirectory, "legacy-guide");
-            Directory.CreateDirectory(legacyFixture);
-            File.WriteAllText(Path.Combine(legacyFixture, "onboarding_state.json"),
-                "{\"version\":\"1.3.5\",\"completed\":true,\"step\":8}",
-                new UTF8Encoding(false));
-            if (new OnboardingProgressStore(legacyFixture).Load().completed)
-                failures.Add("legacy automatic guide state was not reset");
-
-            OnboardingStep[] steps = OnboardingController.StepsForTests();
-            if (steps.Length != OnboardingController.StepCount) failures.Add("onboarding step count");
-            if (steps.Length == 0 || steps[0].Target != "mode_wheel")
-                failures.Add("wheel is not first onboarding action");
-            HashSet<int> chapters = new HashSet<int>();
-            foreach (OnboardingStep step in steps)
+            string beforeDemo = File.ReadAllText(progressFile);
+            var options = StudySettings.Defaults();
+            options.previewKey = (int)Keys.F5;
+            options.exampleHintKey = (int)Keys.F6;
+            options.pauseKey = (int)Keys.F8;
+            options.favoriteKey = (int)(Keys.Control | Keys.K);
+            var demo = new GuidePractice();
+            var desktop = new Rectangle(-1920, 0, 1920, 1040);
+            var centered = Rectangle.Empty;
+            for (int i = 0; i < steps.Length; i++)
             {
-                if (string.IsNullOrWhiteSpace(step.Path)) failures.Add("missing real navigation path");
-                chapters.Add(step.Chapter);
-            }
-            if (chapters.Count != OnboardingController.ChapterCount)
-                failures.Add("onboarding chapter count");
-            if (steps[0].RequiredAction != "wheel"
-                || steps[1].RequiredAction != "open_settings")
-                failures.Add("real navigation actions");
-            for (int index = 0; index < steps.Length; index++)
-            {
-                using (GuideCalloutForm callout = new GuideCalloutForm(steps[index],
-                    index, steps.Length, OnboardingController.ChapterCount, false,
-                    string.IsNullOrEmpty(steps[index].RequiredAction)))
+                using (var card = new GuideCalloutForm(steps[i], i, steps.Length, OnboardingController.ChapterCount,
+                    false, true, options, demo))
                 {
-                    if (callout.HasClippedTextForTests())
-                        failures.Add("clipped onboarding text at step " + (index + 1));
+                    Rectangle target = i == 0 ? new Rectangle(-1830, 330, 660, 565)
+                        : i == 3 ? new Rectangle(-218, 70, 132, 58)
+                        : i == 4 ? new Rectangle(-1878, 137, 260, 62) : centered;
+                    foreach (float dpi in new[] { 1f, 1.5f })
+                    {
+                        card.PlaceNear(target, desktop, dpi);
+                        if (!desktop.Contains(card.Bounds) || (!target.IsEmpty && card.Bounds.IntersectsWith(target))
+                            || card.HasClippedTextForTests()) failures.Add("tutorial geometry " + i + " at " + dpi);
+                    }
+                    Rectangle small = new Rectangle(0, 0, 1280, 720);
+                    Rectangle anchor = i == 0 ? new Rectangle(88, 280, 411, 369)
+                        : i == 3 ? new Rectangle(1100, 62, 132, 52)
+                        : i == 4 ? new Rectangle(33, 100, 238, 66) : centered;
+                    card.PlaceNear(anchor, small, 1.5f);
+                    if (!small.Contains(card.Bounds) || (!anchor.IsEmpty && anchor.IntersectsWith(card.Bounds))
+                        || card.HasClippedTextForTests()) failures.Add("compact 150% geometry " + i);
+                    card.PlaceNear(target, desktop, 1.5f);
+                    if (i == 0)
+                    {
+                        int movement = 0;
+                        card.ModeStep += delta => movement += delta;
+                        card.HandleKey(Keys.Down);
+                        if (movement != 1) failures.Add("arrow key");
+                        demo.Mode = "problem_review"; card.UpdateMode();
+                    }
+                    if (i == 1)
+                    {
+                        for (int n = 1; n <= 3; ++n)
+                        {
+                            card.HandleKey(Keys.F5);
+                            if (demo.Preview != n || card.HasClippedTextForTests()) failures.Add("preview stage " + n);
+                        }
+                        var edit = (TextBox)card.Controls.Find("sampleAnswer", true)[0];
+                        card.HandleKey(Keys.Enter);
+                        if (demo.Reveal != 0) failures.Add("custom hint respected");
+                        card.HandleKey(Keys.F6); card.HandleKey(Keys.F6);
+                        if (demo.Reveal != 2) failures.Add("hint stages");
+                        edit.Text = "apple";
+                        card.HandleKey(Keys.Enter);
+                        if (demo.ExampleDone || !demo.WrongExample) failures.Add("require plural");
+                        card.PlaceNear(centered, small, 1f);
+                        card.PlaceNear(centered, desktop, 1.5f);
+                        edit = (TextBox)card.Controls.Find("sampleAnswer", true)[0];
+                        if (edit.Text != "apple" || !demo.WrongExample) failures.Add("draft after DPI change");
+                        edit.Text = "apples";
+                        card.HandleKey(Keys.Enter);
+                        if (!demo.ExampleDone || demo.Solved != 1) failures.Add("cloze correction");
+                    }
+                    if (i == 2)
+                    {
+                        var edit = (TextBox)card.Controls.Find("sampleAnswer", true)[0];
+                        edit.Text = "in"; card.HandleKey(Keys.Enter);
+                        if (demo.PhraseDone || !demo.WrongPhrase) failures.Add("require core word");
+                        edit.Text = "dive in"; card.HandleKey(Keys.Enter);
+                        if (!demo.PhraseDone || demo.Solved != 2 || !demo.CheckPhrase("Dive INTO", false))
+                            failures.Add("phrase alternatives");
+                    }
+                    if (i == 3)
+                    {
+                        card.HandleKey(Keys.Control | Keys.L);
+                        if (demo.Favorite) failures.Add("do not hardcode Ctrl+L");
+                        card.HandleKey(Keys.Control | Keys.K);
+                        card.HandleKey(Keys.F8);
+                        card.HandleKey(Keys.Control | Keys.K);
+                        if (!demo.Paused || !demo.Favorite) failures.Add("pause freezes the local sample");
+                        card.HandleKey(Keys.F8);
+                        if (demo.Paused || !demo.Favorite) failures.Add("resume sample");
+                    }
+                    if (card.HasClippedTextForTests()) failures.Add("feedback geometry " + i);
                 }
             }
-            using (OnboardingSkipForm replaySkip = new OnboardingSkipForm(
-                Keys.Alt | Keys.J, true))
-            using (OnboardingSkipForm firstSkip = new OnboardingSkipForm(
-                Keys.Alt | Keys.J, false))
+            options.strictPhrases = true;
+            var strict = new GuidePractice();
+            using (var card = new GuideCalloutForm(steps[2], 2, steps.Length, 3, true, true, options, strict))
             {
-                if (!replaySkip.ShortcutHintForTests.Contains("Alt")
-                    || !replaySkip.ShortcutHintForTests.Contains("J"))
-                    failures.Add("replay mastery shortcut hint");
-                if (!string.IsNullOrEmpty(firstSkip.ShortcutHintForTests))
-                    failures.Add("first guide unexpectedly reveals skip shortcut");
+                var edit = (TextBox)card.Controls.Find("sampleAnswer", true)[0];
+                edit.Text = "dive in"; card.HandleKey(Keys.Enter);
+                if (strict.PhraseDone) failures.Add("strict phrase");
+                edit.Text = GuidePractice.Phrase; card.HandleKey(Keys.Enter);
+                if (!strict.PhraseDone) failures.Add("strict literal");
             }
-            using (SpotlightRingForm ring = new SpotlightRingForm())
+            if (File.ReadAllText(progressFile) != beforeDemo || File.Exists(Path.Combine(fixture, "study_state.json"))
+                || File.Exists(Path.Combine(fixture, "notebook_state.json")) || File.Exists(Path.Combine(fixture, "practice_state.json")))
+                failures.Add("sample wrote to learning records");
+            using (var ring = new SpotlightRingForm())
             {
                 Color key = ring.TransparencyKey;
                 if (key.R != key.G || key.G != key.B || ring.BackColor != key)
                     failures.Add("spotlight colour-key fringe");
-            }
-            using (OnboardingSkipSuccessForm success = new OnboardingSkipSuccessForm(false))
-            using (OnboardingSkipSuccessForm replaySuccess = new OnboardingSkipSuccessForm(true))
-            {
-                if (success.HasClippedTextForTests() || replaySuccess.HasClippedTextForTests())
-                    failures.Add("clipped onboarding skip success text");
             }
 
             AppearanceStore appearance = new AppearanceStore(fixture);

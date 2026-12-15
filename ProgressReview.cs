@@ -83,8 +83,8 @@ namespace EnglishDictationTool
             }
             else book.Enabled = exam.Enabled = exam.Checked = false;
 
-            save = new Button { Text = "保存目标", ForeColor = RewardVisuals.Ink,
-                BackColor = RewardVisuals.Mint, FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand };
+            save = new Button { Text = "保存目标", ForeColor = UiPalette.Current.OnAccent,
+                BackColor = RewardVisuals.Accent, FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand };
             save.FlatAppearance.BorderSize = 0;
             cancel = new Button { Text = "返回", DialogResult = DialogResult.Cancel,
                 FlatStyle = FlatStyle.Flat, ForeColor = Theme.Text, BackColor = ModernUI.CardRaised };
@@ -171,7 +171,7 @@ namespace EnglishDictationTool
             int pad = Pad, top = TopY, h = Body, width = RightX - 2 * pad;
             int left = pad + 22, inner = width - 44;
             float scale = Math.Min(1f, Math.Max(.8f, inner / 560f));
-            Color mint = RewardVisuals.Mint, muted = RewardVisuals.Subtle;
+            Color accent = RewardVisuals.Accent, muted = RewardVisuals.Subtle;
             RewardVisuals.DrawText(g, "学习足迹与目标", new Rectangle(pad, 0, width, top), 32 * scale,
                 Theme.Text, true, TextFormatFlags.Left);
             RewardVisuals.DrawText(g, "按学习日统计    ·    04:01 更新",
@@ -181,7 +181,7 @@ namespace EnglishDictationTool
             RewardVisuals.DrawText(g,"过去 12 周", new Rectangle(left,top+12,inner,36),20*scale,
                 Theme.Text,true,TextFormatFlags.Left);
             RewardVisuals.DrawText(g, "学习 " + learnedDays + " 天    ·    首次正确率 " + Accuracy(firstRight, first),
-                new Rectangle(left,top+12,inner,36),16*scale,mint,false,TextFormatFlags.Right);
+                new Rectangle(left,top+12,inner,36),16*scale,accent,false,TextFormatFlags.Right);
             int spacing = Math.Min((inner - 34) / 12,(h-181)/7);
             int baseY = top + 78;
             int startX = left + 22 + (inner - 22 - 12 * spacing) / 2;
@@ -199,19 +199,25 @@ namespace EnglishDictationTool
                 var record = ledger.ForDay(day);
                 double level = Math.Min(1, record.Words / (double)goal.Value);
                 Color ink = record.Attempts == 0 ? ModernUI.CardRaised : record.Words == 0
-                    ? Color.FromArgb(68, 77, 101) : ModernUI.Blend(Color.FromArgb(32,81,77), mint, (float)level);
+                    ? UiPalette.Current.Track : ModernUI.Blend(UiPalette.Current.Track, accent, .2f + .8f * (float)level);
                 int gap = spacing >= 38 ? 6 : 4;
                 int x = startX + i/7*spacing, y = baseY + i%7*spacing;
                 Rectangle rect = cells[i] = new Rectangle(x+gap/2,y+gap/2,spacing-gap,spacing-gap);
                 RewardVisuals.Fill(g,rect,5,ink);
+                if (level >= 1)
+                    RewardVisuals.Check(g, x + spacing/2, y + spacing/2, rect.Width * .31f, accent);
+                else if (record.Attempts > 0 && record.Words == 0)
+                    RewardVisuals.DrawText(g, "–", rect, 16 * scale, Theme.Text, true);
                 if (i == selected)
                 {
-                    using (var edge = new Pen(RewardVisuals.Gold,2))
+                    using (var innerEdge = new Pen(ModernUI.Card, 2))
+                    using (var path = ModernUI.Round(rect, 5)) g.DrawPath(innerEdge, path);
+                    using (var edge = new Pen(RewardVisuals.Goal,2))
                     using (var path = ModernUI.Round(Rectangle.Inflate(rect,1,1),6)) g.DrawPath(edge,path);
                 }
             }
             int note = baseY+spacing*7+6;
-            RewardVisuals.DrawText(g,"越亮表示答对的词越多，最亮为达到当前目标",
+            RewardVisuals.DrawText(g,"横线表示当天有作答但未答对，打勾表示达标",
                 new Rectangle(left,note,inner,25),14*scale,muted,false,TextFormatFlags.Left);
             DateTime which = today.AddDays(selected-83);
             var activity = ledger.ForDay(which);

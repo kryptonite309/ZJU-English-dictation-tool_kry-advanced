@@ -23,15 +23,19 @@ namespace EnglishDictationTool
                 .Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
             if (values.Count == 0) return string.Empty;
-            if (actual.Length > 512 || values.Any(x => x.Length > 512)) return values[0];
+            if (values.Count == 1 || actual.Length > 512 || values.Any(x => x.Length > 512)) return values[0];
             return values.Take(96).OrderBy(x => Distance(actual, StudyStore.NormalizeAnswer(x)))
                 .ThenBy(x => x.Length).First();
         }
 
         public static string Report(string input, IEnumerable<string> candidates)
         {
-            string expectedDisplay = ClosestExpected(input, candidates);
-            if (expectedDisplay.Length == 0) return string.Empty;
+            return Against(input, ClosestExpected(input, candidates));
+        }
+
+        internal static string Against(string input, string expectedDisplay)
+        {
+            if (string.IsNullOrEmpty(expectedDisplay)) return string.Empty;
             string actual = StudyStore.NormalizeAnswer(input);
             string expected = StudyStore.NormalizeAnswer(expectedDisplay);
             if (actual.Length > 512 || expected.Length > 512)
@@ -66,8 +70,23 @@ namespace EnglishDictationTool
 
         private static int Distance(string left, string right)
         {
-            int[,] score = Matrix(left, right);
-            return score[left.Length, right.Length];
+            // Finding a candidate needs only the previous row. Keep the
+            // full alignment matrix for the chosen spelling alone.
+            int[] row = new int[right.Length + 1];
+            for (int j = 0; j < row.Length; j++) row[j] = j;
+            for (int i = 1; i <= left.Length; i++)
+            {
+                int previous = row[0];
+                row[0] = i;
+                for (int j = 1; j < row.Length; j++)
+                {
+                    int above = row[j];
+                    row[j] = Math.Min(Math.Min(above, row[j - 1]) + 1,
+                        previous + (left[i - 1] == right[j - 1] ? 0 : 1));
+                    previous = above;
+                }
+            }
+            return row[right.Length];
         }
 
         private static int[,] Matrix(string actual, string expected)
@@ -242,7 +261,7 @@ namespace EnglishDictationTool
                 chosen = appearance.Settings.backgrounds[overrideKey];
             if (chosen == null && appearance != null && appearance.Settings.backgrounds.ContainsKey("pause"))
                 chosen = appearance.Settings.backgrounds["pause"];
-            string imagePath = appearance == null || chosen == null ? null : appearance.ImagePath(chosen);
+            string imagePath = appearance == null || chosen == null ? null : appearance.PlaybackPath(chosen);
             if (AppearanceStore.IsVideo(imagePath))
             {
                 videoStyle = chosen;
@@ -280,7 +299,7 @@ namespace EnglishDictationTool
                 video.Draw(e.Graphics, ClientRectangle);
                 return;
             }
-            if (background == null) { e.Graphics.Clear(Color.FromArgb(24, 28, 36)); return; }
+            if (background == null) { e.Graphics.Clear(UiPalette.Current.Raised); return; }
             e.Graphics.DrawImage(background, ClientRectangle);
         }
 

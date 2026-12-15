@@ -11,11 +11,29 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Run-Stability.ps
 
 正式构建输出 `_build/main.exe`，版本来自 `UpdateService.CurrentVersion`。`-RegressionBuild` 编译早期兼容性测试和渲染入口，`-StabilityTests` 编译专项测试程序。两类测试入口都要求隔离标记。不要从正式学习目录启动调试程序。运行私有副本时，先新建独立目录，复制程序和公开词书，在该目录放置 `isolated-build.txt`，阻止上溯寻找其他安装和自动联网。
 
+## 构建与验证体验版
+
+在公开源码根目录运行。以下示例使用全新的测试文件夹。
+
+```powershell
+New-Item -Path .\_build\trial -ItemType Directory -ErrorAction Stop
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -IsolatedPreview -OutputDirectory .\_build\trial
+New-Item -Path .\_build\trial\isolated-build.txt -ItemType File -Value 'Local preview' -ErrorAction Stop
+Copy-Item -LiteralPath .\data -Destination .\_build\trial\data -Recurse
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Run-Stability.ps1 -IsolatedPreview
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Measure-Flow.ps1 -Exe .\_build\trial\main.exe -History 1200
+```
+
+体验版需要同级的 `isolated-build.txt` 标记。已用于学习的目录要完整保留，勿把体验版直接覆盖到正式安装上。恢复助手只认本安装下的固定子目录。回归脚本和测量脚本都在新目录中创建模拟数据。
+
+比较版本时指定相同样本量和历史条数。按键的原始数据保留在输出目录内。`usableMs` 采用输入就绪和题面首次完成绘制中较晚的时间，不包含显示器刷新、语音播放或动画结束时间。验收时同时检查首次输入、暂停草稿重读和连续提交计数。
+
 ## 代码导览
 
 | 功能 | 入口 |
 | --- | --- |
 | 路径、首页、自由练习、题库读取 | `Main.cs`、`HomeDashboard.cs` |
+| 配色、题面、输入框、设置和教程 | `UiPalette.cs`、`Appearance.cs`、`QuestionControls.cs`、`SettingsControls.cs`、`StudySettingsForm.cs`、`OnboardingGuide.cs` |
 | 日常列表、复现、暂停和撤销 | `StudyStore.cs`、`StudyForms.cs` |
 | 单词归档、收藏夹、自由与专项练习 | `NotebookStore.cs`、`PracticeStore.cs`、`PracticeLaunch.cs` |
 | 词组、拼写错因与复习顺序 | `PhraseAnswers.cs`、`SpellingCoach.cs`、`SmartReview.cs` |
@@ -31,13 +49,15 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Run-Stability.ps
 
 `tests/Run-Stability.ps1` 在全新临时目录中生成合成数据，覆盖历史版本、精度滚轮、暂停恢复、词组判定、离线统计、双练习切换、词库导入、保存中断、备份恢复、视频循环和资源回收。结束时输出 `result.json` 路径及正式程序 SHA-256。`-SkipVideo` 只用于缩短本地迭代，正式发布跑完整套。
 
-在另一份空目录中解压已核验的 v1.4.3 升级包，指定其中的程序路径即可运行往返测试。探针为每一步创建独立进程，只操作自动生成的测试词库。
+在另一份空目录中解压已核验的 v1.4.3 或 v2.0.0 升级包，指定其中的程序路径即可运行往返测试。探针为每一步创建独立进程，只操作自动生成的测试词库。
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Run-UpgradeRoundTrip.ps1 -PreviousExe 'C:\QA\v1.4.3\main.exe'
 ```
 
-## 发布
+## 正式版 v2.0.0 发布留档
+
+以下打包命令对应 v2.0.0 标签，当前体验分支不生成 GitHub 发布包。
 
 ```powershell
 powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\package.ps1 -ReleaseBinary .\_build\main.exe -CheckExplorer

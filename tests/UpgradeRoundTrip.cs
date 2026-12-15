@@ -48,7 +48,8 @@ internal static class UpgradeRoundTrip
             int step = int.Parse(args[0]);
             string version = (string)AppType("UpdateService").GetField("CurrentVersion").GetRawConstantValue();
             bool modern = step % 2 == 1;
-            Check(version == (modern ? "2.0.0" : "1.4.3"), "unexpected executable " + version);
+            Check(modern ? version == "2.1.0" : version == "1.4.3" || version == "2.0.0",
+                "unexpected executable " + version);
             Type files = modern ? AppType("ProgressFiles") : null;
             using (var session = modern ? (IDisposable)Call(files, "OpenSession", root) : null)
             {
@@ -98,7 +99,7 @@ internal static class UpgradeRoundTrip
                 {
                     Check((bool)Get(active,"paused") && (string)Get(active,"pausedInput") == "draft " + step,
                         "daily draft changed");
-                    if (!modern) Check((int)Get(daily,"UndoCount") == 0, "partial snapshots exposed to 1.x");
+                    if (version == "1.4.3") Check((int)Get(daily,"UndoCount") == 0, "partial snapshots exposed to 1.x");
                     foreach (var item in Items(Get(active,"history")))
                         Check((bool)Get(item,"correct") && (string)Get(item,"submittedAnswer") ==
                             (string)Get(Get(item,"word"),"english"),"archived answer changed");

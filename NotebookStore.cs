@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -52,6 +53,15 @@ namespace EnglishDictationTool
         private DateTime _lastProblemCompletedAt;
         public DateTime lastProblemCompletedAt { get { return _lastProblemCompletedAt; } set { _lastProblemCompletedAt = LocalClock.At(value); } }
         public string lastProblemResult { get; set; }
+
+        internal NotebookRecord CopyForUndo()
+        {
+            var copy = (NotebookRecord)MemberwiseClone();
+            if (word != null) copy.word = new WordEntry
+                { english = word.english, chinese = word.chinese, examples = word.examples, partOfSpeech = word.partOfSpeech };
+            if (favoriteFolderIds != null) copy.favoriteFolderIds = new List<string>(favoriteFolderIds);
+            return copy;
+        }
     }
 
     internal sealed class FavoriteFolder
@@ -389,8 +399,7 @@ namespace EnglishDictationTool
         internal NotebookRecord CopyRecord(WordEntry word)
         {
             NotebookRecord record = FindRecord(word);
-            return record == null ? null : new JavaScriptSerializer { MaxJsonLength = int.MaxValue }
-                .Deserialize<NotebookRecord>(Serialize(record));
+            return record == null ? null : record.CopyForUndo();
         }
 
         internal string LearningStamp(WordEntry word)
@@ -414,7 +423,13 @@ namespace EnglishDictationTool
             if (current != null)
             {
                 if (before == null && !current.favorite && current.problemDrawCount == 0)
-                { state.records.Remove(current); indexedRecords = null; }
+                {
+                    state.records.Remove(current);
+                    indexedRecords = null;
+                    savedRecords.Remove(current);
+                    recordParts = null;
+                    refreshWrong = true;
+                }
                 else
                 {
                     NotebookRecord old = before ?? new NotebookRecord { notebook = Notebooks.None };
@@ -847,41 +862,90 @@ namespace EnglishDictationTool
             }
         }
 
-        private readonly Dictionary<NotebookRecord, string> savedRecords =
-            new Dictionary<NotebookRecord, string>();
+        private sealed class EncodedRecord
+        {
+            internal int Position;
+            internal string State;
+            internal string WrongWord;
+        }
+
+        private readonly Dictionary<NotebookRecord, EncodedRecord> savedRecords =
+            new Dictionary<NotebookRecord, EncodedRecord>();
+        private readonly HashSet<NotebookRecord> changedRecords = new HashSet<NotebookRecord>();
+        private string[] recordParts;
+        private bool refreshWrong = true;
+        private string lastWrong;
+        private string lastWrongHash;
 
         private void Save()
         {
             savedRecords.Clear();
+            changedRecords.Clear();
+            recordParts = null;
+            refreshWrong = true;
             SaveRecord(null);
         }
 
-        // Single-word actions invalidate one entry. Folder operations, migration,
-        // snapshot restores and batch edits always call the full Save above.
+        private void EncodeRecord(NotebookRecord record, int index, JavaScriptSerializer json)
+        {
+            EncodedRecord encoded;
+            if (!savedRecords.TryGetValue(record, out encoded))
+                savedRecords.Add(record, encoded = new EncodedRecord());
+            if (encoded.State == null || changedRecords.Contains(record))
+            {
+                encoded.State = json.Serialize(record);
+                string word = record.notebook == Notebooks.Wrong ? json.Serialize(record.word) : null;
+                if (encoded.WrongWord != word) refreshWrong = true;
+                encoded.WrongWord = word;
+            }
+            encoded.Position = index;
+            recordParts[2 * index + 1] = encoded.State;
+        }
+
+        // A normal answer changes one row. Append/removal reindexes the existing
+        // rows, while bulk edits and migrations explicitly invalidate them all.
         private void SaveRecord(NotebookRecord changed)
         {
-            if (changed != null) savedRecords.Remove(changed);
+            if (changed != null) changedRecords.Add(changed);
             ProgressFiles.Save(projectRoot, this, delegate
             {
-                string header = Serialize(new { state.version, state.reviewFirstLetter,
+                var json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+                int size = state.records.Count * 2 + 2;
+                if (recordParts == null || recordParts.Length != size)
+                {
+                    recordParts = new string[size];
+                    for (int i = 0; i < state.records.Count; i++)
+                    {
+                        if (i > 0) recordParts[2 * i] = ",";
+                        EncodeRecord(state.records[i], i, json);
+                    }
+                    recordParts[size - 1] = "]}";
+                }
+                else
+                {
+                    foreach (NotebookRecord record in changedRecords)
+                        EncodeRecord(record, savedRecords[record].Position, json);
+                }
+                changedRecords.Clear();
+                string header = json.Serialize(new { state.version, state.reviewFirstLetter,
                     state.reviewCorrectTarget, state.masteryShortcut, state.problemFairRound,
                     state.recent, state.favoriteFolders, state.defaultFavoriteFolderId });
-                var data = new StringBuilder(header, 0, header.Length - 1, header.Length + 4096);
-                data.Append(",\"records\":[");
-                for (int i = 0; i < state.records.Count; i++)
+                recordParts[0] = header.Substring(0, header.Length - 1) + ",\"records\":[";
+                ProgressFiles.Stage(statePath, string.Concat(recordParts));
+
+                // Only rebuild the projection when membership or wording changes.
+                // Check the real export even if its length and timestamp survived
+                // an external replacement. The journal writes UTF-8 without a BOM.
+                if (refreshWrong || lastWrong == null)
                 {
-                    NotebookRecord record = state.records[i];
-                    string value;
-                    if (!savedRecords.TryGetValue(record, out value))
-                        savedRecords[record] = value = Serialize(record);
-                    if (i > 0) data.Append(',');
-                    data.Append(value);
+                    lastWrong = "[" + string.Join(",", state.records.Select(record => savedRecords[record].WrongWord)
+                        .Where(word => word != null)) + "]";
+                    using (var hash = new SHA256CryptoServiceProvider())
+                        lastWrongHash = Convert.ToBase64String(hash.ComputeHash(Encoding.UTF8.GetBytes(lastWrong)));
+                    refreshWrong = false;
                 }
-                ProgressFiles.Stage(statePath, data.Append("]}").ToString());
-                // Retain the legacy export but avoid rewriting an identical file.
-                string wrong = Serialize(GetWords(Notebooks.Wrong));
-                if (!File.Exists(legacyWrongPath) || File.ReadAllText(legacyWrongPath, Encoding.UTF8) != wrong)
-                    ProgressFiles.Stage(legacyWrongPath, wrong);
+                if (!File.Exists(legacyWrongPath) || ProgressFiles.Hash(legacyWrongPath) != lastWrongHash)
+                    ProgressFiles.Stage(legacyWrongPath, lastWrong);
             }, delegate { if (Changed != null) Changed(this, EventArgs.Empty); });
         }
 

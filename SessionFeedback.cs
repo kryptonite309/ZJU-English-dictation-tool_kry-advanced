@@ -16,21 +16,67 @@ namespace EnglishDictationTool
         public bool correct { get; set; }
         public string comparedWith { get; set; }
 
+        internal static AnswerFeedback Create(WordEntry word, string input, string mode,
+            AnswerOutcome result, IEnumerable<string> candidates)
+        {
+            string closest = result.Correct ? null : SpellingDifference.ClosestExpected(input, candidates);
+            return new AnswerFeedback { word = word, input = input, mode = mode, correct = result.Correct,
+                answer = result.CorrectAnswer, comparedWith = closest,
+                difference = result.Correct ? string.Empty : SpellingDifference.Against(input, closest) };
+        }
+
+        private static readonly TextAppearance DefaultError = AppearanceSettings.Defaults().text["error"];
+
         public void Render(StyledCanvas canvas, AppearanceStore appearance)
         {
             canvas.ClearContent();
-            canvas.Add(appearance.Prompt(correct ? "correct" : "error", word, input, answer), correct ? "correct" : "error");
+            string term = GameEngine.CleanEnglish(word);
+            string expected = string.IsNullOrWhiteSpace(answer) ? term : answer;
+            string category = mode == "example" ? "例句填空" : mode == "dictation" ? "听写" : "看释义拼写";
+            string template;
+            TextAppearance error = appearance.Settings.text["error"];
+            bool standard = !correct && appearance.Settings.prompts.TryGetValue("error", out template)
+                && template == "正确答案  {answer}" && error.color == DefaultError.color
+                && error.font == DefaultError.font && error.size == DefaultError.size
+                && error.weight == DefaultError.weight && error.bold == DefaultError.bold;
+            canvas.Topic(correct ? "已答对" : standard ? "正确答案" : "订正", category, !correct);
+            if (standard)
+                canvas.Add(expected, "word");
+            else
+            {
+                string result = appearance.Prompt(correct ? "correct" : "error", word, input, expected);
+                canvas.Add(result, correct ? "correct" : "error");
+                if (string.IsNullOrEmpty(expected) || result.IndexOf(expected, StringComparison.OrdinalIgnoreCase) < 0)
+                    canvas.Add(expected, "word");
+            }
+
+            string mine = "你的答案：" + (string.IsNullOrWhiteSpace(input) ? "（留空）" : input);
             if (!correct)
             {
-                string hint = SpellingCoach.Hint(input, comparedWith ?? answer, mode, word);
-                if (hint.Length > 0) canvas.Add(hint, "normal");
+                string compare = string.IsNullOrWhiteSpace(comparedWith) ? expected : comparedWith;
+                string hint = SpellingCoach.Hint(input, compare, mode, word);
+                if (!string.Equals(expected, compare, StringComparison.OrdinalIgnoreCase))
+                    mine += "    对照答案：" + compare;
+                canvas.Add(mine, "normal");
+                if (hint.Length > 0) canvas.AddHint(hint);
+                // Reports already contain both full answers. Keep every edit
+                // when several letters are wrong, without repeating the pair.
+                if (!string.IsNullOrWhiteSpace(difference))
+                {
+                    string[] lines = difference.Split('\n');
+                    bool report = lines.Length >= 4 && lines[0].StartsWith("拼写差异", StringComparison.Ordinal);
+                    string changes = report ? string.Join("\n", lines.Skip(3)) : difference;
+                    if (hint.Length == 0 || !report || changes.Contains("；"))
+                        canvas.Add(changes, "error");
+                }
             }
-            canvas.Add(GameEngine.CleanEnglish(word), "word");
-            canvas.Add(PartOfSpeech.DisplayChinese(word), "meaning");
+            else canvas.AddHint(mine);
+
+            string meaning = PartOfSpeech.DisplayChinese(word);
+            if (!string.Equals(term, expected, StringComparison.OrdinalIgnoreCase))
+                meaning = term + "    " + meaning;
+            if (!string.IsNullOrWhiteSpace(meaning)) canvas.Add(meaning, "meaning");
             if (!correct) canvas.AddExample(word);
-            canvas.Add("你的答案：" + input, "normal");
-            if (mode == "example") canvas.Add("本题正确形式：" + answer, "correct");
-            if (!correct && !string.IsNullOrWhiteSpace(difference)) canvas.Add(difference, "error");
         }
     }
 
@@ -134,10 +180,10 @@ namespace EnglishDictationTool
             int cx = x + w / 2;
             float scale = Math.Min(1f, Math.Min(w / 870f, h / 580f));
             bool achieved = goal != null && goal.Reached;
-            Color accent = achieved ? RewardVisuals.Gold : RewardVisuals.Mint;
+            Color accent = achieved ? RewardVisuals.Goal : RewardVisuals.Accent;
             Color secondary = RewardVisuals.Subtle;
             int pad = Math.Max(24, w / 14), inner = w - pad * 2;
-            RewardVisuals.Fill(g, new Rectangle(x, y, w, h), 28, Color.FromArgb(245, 19, 25, 32));
+            RewardVisuals.Fill(g, new Rectangle(x, y, w, h), 28, Color.FromArgb(245, UiPalette.Current.Surface));
             int cy = y + h * 14 / 100;
             float radius = 36 * scale;
             float ease = 1f - (1 - reveal) * (1 - reveal);
@@ -148,7 +194,7 @@ namespace EnglishDictationTool
                     double angle = (i + .5) * Math.PI / 6;
                     float r = radius * (1.3f + .45f * ease + (i % 2) * .22f);
                     float dx = (float)Math.Cos(angle), dy = (float)Math.Sin(angle);
-                    using (var pen = new Pen(i % 2 == 0 ? accent : Color.FromArgb(154, 169, 250), 3f))
+                    using (var pen = new Pen(i % 2 == 0 ? accent : UiPalette.Current.Muted, 3f))
                     {
                         pen.StartCap = pen.EndCap = System.Drawing.Drawing2D.LineCap.Round;
                         g.DrawLine(pen, cx + r * dx, cy + r * dy,
@@ -167,7 +213,7 @@ namespace EnglishDictationTool
             RewardVisuals.DrawText(g, detail, new Rectangle(x, y + h * 36 / 100, w, h * 6 / 100),
                 18 * scale, secondary);
             int top = y + h * 46 / 100;
-            RewardVisuals.Fill(g, new Rectangle(x + pad, top, inner, h / 5), 18, Color.FromArgb(32, 41, 51));
+            RewardVisuals.Fill(g, new Rectangle(x + pad, top, inner, h / 5), 18, UiPalette.Current.Raised);
             string[] labels = { "作答词数", summary.manualEnd ? "最终正确率" : "首次正确率", "订正成功", "最高连对" };
             string[] values = { summary.words.ToString(), summary.total == 0 ? "—" : summary.Accuracy,
                 summary.recovered.ToString(), summary.bestRun.ToString() };
