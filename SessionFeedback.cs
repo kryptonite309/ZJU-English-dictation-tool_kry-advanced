@@ -14,11 +14,17 @@ namespace EnglishDictationTool
         public string mode { get; set; }
         public string difference { get; set; }
         public bool correct { get; set; }
+        public string comparedWith { get; set; }
 
         public void Render(StyledCanvas canvas, AppearanceStore appearance)
         {
             canvas.ClearContent();
             canvas.Add(appearance.Prompt(correct ? "correct" : "error", word, input, answer), correct ? "correct" : "error");
+            if (!correct)
+            {
+                string hint = SpellingCoach.Hint(input, comparedWith ?? answer, mode, word);
+                if (hint.Length > 0) canvas.Add(hint, "normal");
+            }
             canvas.Add(GameEngine.CleanEnglish(word), "word");
             canvas.Add(PartOfSpeech.DisplayChinese(word), "meaning");
             if (!correct) canvas.AddExample(word);
@@ -50,7 +56,7 @@ namespace EnglishDictationTool
             return new SessionSummary { title = list.status == "ended" ? "本次学习已结束" : "本次学习完成",
                 module = list.kind == "new" ? "新学" : list.kind == "list_review" ? "历史列表复习" : "错题与易错词复习",
                 manualEnd = list.status == "ended",
-                words = list.items.Select(x => DataLoader.WordKey(x.word)).Distinct().Count(),
+                words = history.Select(x => DataLoader.WordKey(x.word)).Distinct().Count(),
                 total = history.GroupBy(Key).Count(),
                 firstCorrect = list.status == "ended" ? history.GroupBy(Key).Count(g => g.Any(x => x.correct))
                     : history.GroupBy(Key).Count(g => g.OrderBy(x => x.answeredAt).First().correct && !g.OrderBy(x => x.answeredAt).First().replay),
@@ -64,10 +70,9 @@ namespace EnglishDictationTool
             var first = answered.GroupBy(x => x.taskIndex)
                 .Select(g => g.OrderBy(x => x.answeredAt).First()).ToList();
             return new SessionSummary { title = manual ? "本次练习已结束" : "本次学习完成",
-                module = session.kind == "problem_free" ? "错题自由模式"
-                    : session.kind == "favorites" ? "收藏夹练习" : "自由练习",
+                module = FreePracticeForm.Module(session.kind),
                 manualEnd = manual,
-                words = session.engine.deck.Select(DataLoader.WordKey).Distinct().Count(),
+                words = answered.Select(x => StudyStore.NormalizeAnswer(x.word)).Where(k => k.Length != 0).Distinct().Count(),
                 recovered = answered.GroupBy(x => x.taskIndex).Count(g => !g.First().correct && g.Any(t => t.correct)),
                 bestRun = LearningLedger.BestRun(answered.Select(t => t.correct)),
                 total = first.Count,
@@ -163,7 +168,7 @@ namespace EnglishDictationTool
                 18 * scale, secondary);
             int top = y + h * 46 / 100;
             RewardVisuals.Fill(g, new Rectangle(x + pad, top, inner, h / 5), 18, Color.FromArgb(32, 41, 51));
-            string[] labels = { "本轮词数", summary.manualEnd ? "最终正确率" : "首次正确率", "订正成功", "最高连对" };
+            string[] labels = { "作答词数", summary.manualEnd ? "最终正确率" : "首次正确率", "订正成功", "最高连对" };
             string[] values = { summary.words.ToString(), summary.total == 0 ? "—" : summary.Accuracy,
                 summary.recovered.ToString(), summary.bestRun.ToString() };
             for (int i = 0; i < labels.Length; i++)

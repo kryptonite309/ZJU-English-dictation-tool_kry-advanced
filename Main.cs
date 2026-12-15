@@ -999,6 +999,19 @@ namespace EnglishDictationTool
             StartDeck(deck, example, dictation, spelling, taskOrder, showFirstLetter, retryOnWrong, true);
         }
 
+        public bool StartTargeted(IEnumerable<WordEntry> words, string mode)
+        {
+            if (words == null || (mode != "word" && mode != "example")) return false;
+            bool cloze = mode == "example";
+            var deck = DataLoader.MergeWordEntries(words.Where(w => w != null
+                && DataLoader.WordKey(w).Length != 0))
+                .Where(w => notebooks.GetNotebook(w) != Notebooks.Mastered
+                    && (!cloze || ExampleCloze.First(w) != null)).ToList();
+            if (deck.Count == 0) return false;
+            StartDeck(deck, cloze, false, !cloze, null, false, true, false);
+            return true;
+        }
+
         private void StartDeck(List<WordEntry> deck, bool example, bool dictation,
             bool spelling, IEnumerable<string> taskOrder, bool showFirstLetter,
             bool retryOnWrong, bool favoriteMode)
@@ -1400,6 +1413,21 @@ namespace EnglishDictationTool
         public Action HiddenRequested;
         public bool AllowClose;
 
+        private readonly Label moduleLabel;
+        public static string Module(string kind)
+        {
+            if (kind == "coach") return "拼写巩固";
+            if (kind == "problem_free") return "错题自由模式";
+            if (kind == "favorites") return "收藏夹练习";
+            return "自由练习";
+        }
+
+        public void SetModule(string kind)
+        {
+            moduleLabel.Text = Module(kind);
+            Text = moduleLabel.Text + "  KRY 增强版 " + UpdateService.DisplayVersion;
+        }
+
         public FreePracticeForm()
         {
             ModernUI.ApplyAppIcon(this);
@@ -1433,6 +1461,7 @@ namespace EnglishDictationTool
                 Text = "独立窗口  切换或失去焦点时自动停止计时",
                 ForeColor = Theme.MutedText, BackColor = Theme.Background,
                 Font = new Font("Segoe UI", 9f), TextAlign = ContentAlignment.MiddleRight };
+            moduleLabel = title;
             heading.Controls.Add(title, 0, 0);
             heading.Controls.Add(note, 1, 0);
             shell.Controls.Add(heading, 0, 0);
@@ -1464,7 +1493,7 @@ namespace EnglishDictationTool
         }
     }
 
-    internal sealed class MainForm : Form
+    internal sealed partial class MainForm : Form
     {
         private const int DwmUseImmersiveDarkMode = 20;
 
@@ -2085,10 +2114,7 @@ namespace EnglishDictationTool
                 OpenStudySettings();
             };
             homeDashboard.HelpPageRequested += delegate { ShowHelp(); };
-            homeDashboard.InsightsRequested += delegate
-            {
-                using (var stats = new StatisticsForm(study, practice, appearance)) stats.ShowDialog(this);
-            };
+            homeDashboard.InsightsRequested += OpenLearningCenter;
             homeDashboard.GithubRequested += delegate
             {
                 OpenContact("https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced");
@@ -3288,24 +3314,7 @@ namespace EnglishDictationTool
                 ShowDarkDialog("无法开始", "所选范围内没有符合条件的题目。", false);
                 return;
             }
-            practice.Begin(engine, favorites ? "favorites" : "free");
-            freeHistoryIndex = -1;
-            freeFeedback = null; freeEndButton.Enabled = true;
-            freePaused = false;
-            freePauseButton.Visible = true;
-            freeStartButton.Visible = false;
-            studyModeWheel.SelectMode("free");
-            RefreshModeSelection();
-            freeProgress.ResetFeedback(ledger.Snapshot(DateTime.Now));
-            StartFreeTimer(0);
-
-            logArea.ClearContent();
-            AppendToLog("--- 游戏开始 ---", "normal");
-            AppendToLog(string.Format("书本: {0}, 单元: {1}", bookCombo.Text,
-                string.Join(", ", selectedUnits)), "normal");
-            inputLine.Enabled = true;
-            AskNextQuestion();
-            OpenFreePracticeWindow();
+            BeginPreparedDeck(favorites ? "favorites" : "free");
         }
 
         private void StartReview()
@@ -3330,24 +3339,7 @@ namespace EnglishDictationTool
                 ShowDarkDialog("提示", "错题本和易错本中没有可练习的单词。", false);
                 return;
             }
-            practice.Begin(engine, "problem_free");
-            freeHistoryIndex = -1;
-            freeFeedback = null; freeEndButton.Enabled = true;
-            freePaused = false;
-            freePauseButton.Visible = true;
-            freeStartButton.Visible = false;
-            studyModeWheel.SelectMode("free");
-            RefreshModeSelection();
-            freeProgress.ResetFeedback(ledger.Snapshot(DateTime.Now));
-            StartFreeTimer(0);
-
-            logArea.ClearContent();
-            AppendToLog("--- 错题自由模式开始 ---", "normal");
-            AppendToLog("本轮已将错题本与易错本中的单词去重并随机排列；作答多少记录多少。",
-                "normal");
-            inputLine.Enabled = true;
-            AskNextQuestion();
-            OpenFreePracticeWindow();
+            BeginPreparedDeck("problem_free");
         }
 
         private bool EnsureProblemFreeDictationAvailable(ref bool includeDictation)
@@ -3579,6 +3571,7 @@ namespace EnglishDictationTool
                 : engine.CheckAnswer(userInput);
             AnswerFeedback answeredFeedback = new AnswerFeedback { word = answeredWord,
                 answer = outcome.CorrectAnswer, input = userInput, mode = answeredMode,
+                comparedWith = outcome.Correct ? null : SpellingDifference.ClosestExpected(userInput, accepted),
                 correct = outcome.Correct, difference = outcome.Correct ? string.Empty
                     : SpellingDifference.Report(userInput, accepted) };
             if (practice.Current != null && practice.Current.active)
@@ -3805,8 +3798,7 @@ namespace EnglishDictationTool
         {
             if (freePaused || practice.Current == null || !practice.Current.active) return;
             if (freeHistoryIndex >= 0) ReturnToLiveFreePage();
-            string modeName = practice.Current.kind == "problem_free"
-                ? "错题自由模式" : "自由练习";
+            string modeName = FreePracticeForm.Module(practice.Current.kind);
             string message = "确定结束当前“" + modeName + "”列表并查看结算吗？"
                 + (study.Settings.backupBeforeManualEnd ? "\n结束前将创建手动备份，可在设置中关闭。" : "");
             if (MessageBox.Show(freePracticeWindow, message, "结束列表", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
@@ -3954,6 +3946,7 @@ namespace EnglishDictationTool
                 return;
             }
             practice.Resume(engine);
+            freePracticeWindow.SetModule(session.kind);
             freeFeedback = session.feedback;
             freeEndButton.Enabled = true;
             currentWord = engine.GetNextQuestion();

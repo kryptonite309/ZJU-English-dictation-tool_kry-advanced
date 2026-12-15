@@ -172,6 +172,39 @@ namespace EnglishDictationTool
                 Memory("after-collection");
             }
         }
+        private static void Targeted()
+        {
+            string dir = Path.Combine(root, "targeted");
+            Directory.CreateDirectory(Path.Combine(dir, "data"));
+            var notebooks = new NotebookStore(dir);
+            var loader = new DataLoader(Path.Combine(dir, "data"));
+            var study = new StudyStore(dir, loader, notebooks);
+            var engine = new GameEngine(loader, notebooks) { AnswerValidator = study.IsCorrect };
+            var normal = new WordEntry { english = "dive into / in", chinese = "投入" };
+            var cloze = new WordEntry { english = "go", chinese = "去", examples = "He [[goes]].；He [[went]]." };
+            var known = new WordEntry { english = "eat", chinese = "吃", examples = "I [[eat]]." };
+            var words = new[] { normal, cloze, known, normal };
+            notebooks.Master(known);
+            Check(engine.StartTargeted(words, "word") && engine.CurrentDeck.Count == 2
+                && !engine.IsReviewMode && engine.CheckAnswer("dive in").Correct,
+                "targeted words share phrase rules, exclude mastered, deduplicate");
+            var current = engine.GetNextQuestion();
+            Check(!engine.StartTargeted(new[] { known, normal }, "example")
+                && engine.GetNextQuestion().Equals(current), "empty selection keeps prior deck");
+            Check(engine.StartTargeted(words, "example") && engine.CurrentDeck.Count == 2 &&
+                engine.QuestionMode == "example" && engine.GetExampleQuestion().answer == "goes",
+                "targeted examples use every actual cloze form");
+            var practice = new PracticeStore(dir);
+            practice.Begin(engine,"coach");
+            practice.SavePosition(engine, "goe", 1, false, true);
+            var restored = new PracticeStore(dir);
+            restored.Resume(engine);
+            Check(restored.Current.kind == "coach" && restored.Current.input == "goe"
+                && engine.GetExampleQuestion().answer == "goes" && engine.CheckAnswer("goes").Correct
+                && engine.GetExampleQuestion().answer == "went" && !engine.CheckAnswer("go").Correct,
+                "targeted pause, restart, no infinitive substitution");
+        }
+
         private static void Goals()
         {
             string dir = Path.Combine(root, "goals");
@@ -270,6 +303,13 @@ namespace EnglishDictationTool
                 form.ClientSize = new Size(1920,1080);
                 Pump(220); home.SaveSnapshot(Path.Combine(root, "home-wide.png"));
                 freeForm.Hide();
+                using (var center = new LearningCenterForm(study,Field<PracticeStore>(form,"practice"),
+                    Field<NotebookStore>(form,"notebooks"), Field<DataLoader>(form,"loader"),
+                    Field<LearningLedger>(form,"ledger"),Field<AppearanceStore>(form,"appearance")))
+                {
+                    ShowOffscreen(center); Capture(center,"center");
+                    center.ClientSize = new Size(790, 528); Pump(120); Capture(center,"center-compact");
+                }
                 using (var summary = new SessionSummaryView(
                     new SessionSummary { title = "本次学习完成", module = "历史列表复习", words = 20,
                         total = 32, firstCorrect = 28, recovered = 4, bestRun = 13, milliseconds = 359481 },
@@ -287,6 +327,9 @@ namespace EnglishDictationTool
         private static void Functional()
         {
             PhraseTests.Run(Path.Combine(root, "phrases"));
+            SpellingCoachTests.Run(root);
+            Check(true,"SpellingCoach module");
+            Targeted();
             Goals();
             Recovery();
             FreePractice();

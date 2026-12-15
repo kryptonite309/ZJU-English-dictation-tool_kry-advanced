@@ -1065,6 +1065,7 @@ namespace EnglishDictationTool
                     result = store.Submit(entered, answeredAt);
                     feedback = result.Correct ? null : new AnswerFeedback { word = answeredWord,
                         input = entered, answer = result.CorrectAnswer, mode = answeredTask.mode,
+                        comparedWith = SpellingDifference.ClosestExpected(entered, accepted),
                         correct = false, difference = SpellingDifference.Report(entered, accepted) };
                     OpenedList.feedback = feedback;
                     if (store.Active == null) learningTimer.StopAndCommit();
