@@ -2773,9 +2773,19 @@ namespace EnglishDictationTool
 
                 Dictionary<string, string> loaded = new JavaScriptSerializer()
                     .Deserialize<Dictionary<string, string>>(File.ReadAllText(file, Encoding.UTF8));
-                if (loaded != null && !loaded.ContainsKey("/master"))
-                    loaded["/master"] = "action_master_word";
-                return loaded == null ? defaults : loaded;
+                if (loaded == null) return defaults;
+                if (!loaded.ContainsKey("/master")) loaded["/master"] = defaults["/master"];
+
+                // Older profiles bound a bare "a" to skip. It must be graded even
+                // when wrong. Retire only that alias, without rewriting the file.
+                foreach (string alias in new[] { "a", "A" })
+                {
+                    string action;
+                    if (!loaded.TryGetValue(alias, out action) || action != defaults["/skip"]) continue;
+                    loaded.Remove(alias);
+                    if (!loaded.ContainsKey("/skip")) loaded["/skip"] = action;
+                }
+                return loaded;
             }
             catch
             {
@@ -3098,8 +3108,7 @@ namespace EnglishDictationTool
 
         private bool IsTypedAnswer(string text)
         {
-            // Honor legacy shortcuts (including "a") unless they are actual
-            // answers to this question. Slash commands remain unambiguous.
+            // An accepted answer takes priority over a custom non-slash command.
             if (currentWord == null || text.StartsWith("/", StringComparison.Ordinal)) return false;
             ExampleQuestion question = engine.QuestionMode == "example" ? engine.GetExampleQuestion() : null;
             return study.IsCorrect(currentWord, text, engine.QuestionMode, question == null ? null : question.answers);

@@ -57,7 +57,8 @@ namespace EnglishDictationTool
                         "book,书,Read a [[book]].,n.\r\n", new UTF8Encoding(false));
                     var p = new PronunciationStore(root);
                     p.Settings.enabled = false; p.Save(p.Settings);
-                    if (args.Contains("retry")) FreeRetries();
+                    if (args.Contains("bindings")) AnswerBindings();
+                    else if (args.Contains("retry")) FreeRetries();
                     else if (args.Contains("flow")) Flow();
                     else if (args.Contains("palettes")) PalettePreviews();
                     else if (args.Contains("archives")) Archives();
@@ -561,6 +562,61 @@ namespace EnglishDictationTool
             ProgressFiles.Recover(dir);
             Check(File.ReadAllText(daily) == "new-a" && File.ReadAllText(notebook) == "new-b"
                 && !File.Exists(Path.Combine(pending, "commit.json")), "idempotent recovery of pending file");
+        }
+
+        private static void AnswerBindings()
+        {
+            const string path = "keybindings.json";
+            const string skip = "action_skip_no_penalty";
+            var legacy = new Dictionary<string, string> { { "a", skip }, { "A", skip }, { "/next", skip } };
+            var json = new JavaScriptSerializer();
+            File.WriteAllText(path, json.Serialize(legacy));
+            string hash = ProgressFiles.Hash(path);
+            using (var form = new MainForm())
+            {
+                var practice = Field<PracticeStore>(form, "practice");
+                var engine = Field<GameEngine>(form, "engine");
+                foreach (var prompt in new[] {
+                    new { mode = "word", input = "a" },
+                    new { mode = "example", input = " a " },
+                    new { mode = "dictation", input = "A" }
+                })
+                {
+                    engine.StartGame("book-test", new List<string> { "u1" }, "all", "sequential", prompt.mode, false, true);
+                    practice.Begin(engine);
+                    Call(form, "AskNextQuestion");
+                    Answer(form, prompt.input);
+                    var saved = new PracticeStore(root);
+                    var feedback = saved.Current.feedback;
+                    var attempts = saved.CurrentAttempts().ToList();
+                    Check(engine.CurrentIndex == 0 && feedback != null && !feedback.correct
+                        && feedback.input == prompt.input.Trim() && feedback.mode == prompt.mode
+                        && attempts.Count == 1 && !attempts[0].correct,
+                        "legacy a + Enter records one wrong answer and shows correction in " + prompt.mode);
+                    Call(form, "ContinueFreeFeedback");
+                    Answer(form, "/skip");
+                    Check(engine.CurrentIndex == 1 && practice.CurrentAttempts().Count() == 1,
+                        "explicit /skip still advances exactly once in " + prompt.mode);
+                }
+                var study = Field<StudyStore>(form, "study");
+                study.Settings.fuzzyAnswers = true;
+                study.SetAcceptedAnswers(engine.GetNextQuestion(), new[] { "a" });
+                Answer(form, "a");
+                Check(engine.CurrentIndex == 2 && practice.CurrentAttempts().Count() == 2
+                    && practice.CurrentAttempts().Last().correct, "accepted a is counted as correct");
+                Answer(form, "/next");
+                Check(engine.CurrentIndex == 3 && practice.CurrentAttempts().Count() == 2,
+                    "other custom skip commands still work");
+            }
+            Check(ProgressFiles.Hash(path) == hash, "loading legacy bindings leaves the original file intact");
+            legacy["/skip"] = "action_clear_screen";
+            File.WriteAllText(path, json.Serialize(legacy));
+            using (var form = new MainForm())
+            {
+                var keys = Field<Dictionary<string, string>>(form, "keybindings");
+                Check(keys["/skip"] == "action_clear_screen" && keys["/master"] == "action_master_word"
+                    && !keys.ContainsKey("a"), "preserve an explicitly customized slash command");
+            }
         }
 
         private static void FreePractice()
