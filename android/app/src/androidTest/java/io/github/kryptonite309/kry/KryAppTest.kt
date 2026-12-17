@@ -228,7 +228,7 @@ class KryAppTest {
             val labels = children(surface).filterIsInstance<TextView>().map { it.text.toString() }.toList()
             assertTrue("本轮覆盖 48 词" in labels)
             assertTrue("例句填空 27 词 · 补拼写 21 词" in labels)
-            hit("开始练习 · 48 词")
+            hit("保存并开始 · 48 词")
         }
         await { route.page == Page.GAME && quiz != null && vm.busy == null }
         main {
@@ -242,6 +242,105 @@ class KryAppTest {
         }
         barrier()
         assertEquals(0L, testStore.dao.countAttempts())
+    }
+
+    private fun KryActivity.selectMedicalUnit() {
+        vm.draft = o.copy(units = setOf("book3\u001funit6-2"), freeModes = listOf(Mode.CLOZE))
+        render()
+        hit("保存并开始 · 48 词")
+    }
+
+    @Test fun freeCancelRetainsDraftAndConfirmedReplacementIsTheOnlyResumableRound() {
+        open(listOf(Word("apple","苹果"),Word("book","书")))
+        var old = ""
+        main {
+            old = vm.game!!.run.id
+            edit().setText("ap")
+            hit("暂停并保存")
+        }
+        await { route.page == Page.HOME && vm.busy == null }
+        val before = testStore.overview().options
+        await { children(surface).any { it.contentDescription == "练习设置" && it.isLaidOut } }
+        main {
+            val views = children(surface).toList()
+            val pencil = views.first { it.contentDescription == "练习设置" }
+            assertTrue(pencil.width >= dp(48) && pencil.height >= dp(48))
+            fun titleTop(title: String): Int {
+                val text = views.filterIsInstance<TextView>().first { it.text.toString() == title }
+                return IntArray(2).also { text.getLocationOnScreen(it) }[1]
+            }
+            assertEquals(titleTop("错题复习"), titleTop("自由练习"))
+            hit("练习设置")
+            selectMedicalUnit()
+        }
+        await { freeConfirmation?.isShowing == true }
+        main {
+            val prompt = freeConfirmation!!
+            val info = prompt.findViewById<TextView>(android.R.id.message).text.toString()
+            assertTrue(info.contains("已答 0 / 2 题") && info.contains("不计正确率"))
+            assertTrue(info.contains("48 词、48 题"))
+            prompt.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).performClick()
+        }
+        await { freeConfirmation == null && route.page == Page.FREE && vm.busy == null }
+        barrier()
+        assertEquals(before, testStore.overview().options)
+        assertEquals("ap", testStore.resume(old).position.draft)
+        assertEquals(old, testStore.dao.activeRuns().single().run.id)
+        main {
+            assertEquals(setOf("book3\u001funit6-2"), vm.draft.units)
+            hit("保存并开始 · 48 词")
+        }
+        await { freeConfirmation?.isShowing == true }
+        main { freeConfirmation!!.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick() }
+        await { route.page == Page.GAME && quiz != null && vm.busy == null }
+        barrier()
+        val next = testStore.dao.activeRuns().single().run
+        assertNotEquals(old, next.id)
+        assertEquals(48, next.questions)
+        assertTrue(testStore.dao.run(old)!!.early)
+        assertNull(testStore.dao.front(old))
+        assertEquals(0L, testStore.dao.countAttempts())
+        assertEquals(setOf("book3\u001funit6-2"), testStore.overview().options.units)
+        scenario.recreate()
+        await { quiz != null && vm.game?.run?.id == next.id && vm.game?.position?.current == 0 }
+        main { assertEquals(21, vm.game!!.deck.tasks.count { it.mode == Mode.SPELL }) }
+    }
+
+    @Test fun rotationAndSaveOnlyNeverFinishAnAnsweredFreeRound() {
+        open(listOf(Word("apple","苹果"),Word("book","书")))
+        var old = ""
+        main {
+            old = vm.game!!.run.id
+            edit().setText("apple")
+            enterHardware()
+            edit().setText("bo")
+            pauseGame(editFree = true)
+        }
+        await { route.page == Page.FREE && vm.busy == null }
+        main { selectMedicalUnit() }
+        await { freeConfirmation?.isShowing == true }
+        main {
+            val info = freeConfirmation!!.findViewById<TextView>(android.R.id.message).text.toString()
+            assertTrue(info.contains("已答 1 / 2 题") && info.contains("首答正确率 100%"))
+        }
+        scenario.recreate()
+        await { freeConfirmation == null && route.page == Page.FREE && vm.busy == null }
+        main { hit("仅保存") }
+        await { route.page == Page.HOME && vm.busy == null }
+        barrier()
+        val dashboard = testStore.overview()
+        assertEquals(setOf("book3\u001funit6-2"), dashboard.options.units)
+        assertEquals(old, dashboard.active.single().run.id)
+        assertEquals(1L, testStore.dao.countAttempts())
+        main { hit("练习设置"); hit("继续上轮 · 剩余 1 项") }
+        await { route.page == Page.GAME && vm.busy == null && quiz != null }
+        main {
+            val g = vm.game!!
+            assertEquals(old, g.run.id)
+            assertEquals(2, g.deck.total)
+            assertEquals(1, g.position.current)
+            assertEquals("bo", edit().text.toString())
+        }
     }
 
     @Test fun catchUpButtonPreservesPausedFreeRoundAndNormalModes() {
@@ -295,7 +394,7 @@ class KryAppTest {
             hit("book3  0/16"); hit("unit1-2"); hit("完成")
             assertEquals(4,vm.draft.units.size)
             assertEquals(2,vm.draft.units.map { it.substringBefore('\u001f') }.distinct().size)
-            hit("只保存设置")
+            hit("仅保存")
             assertEquals(4,o.units.size)
         }
         barrier()

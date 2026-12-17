@@ -93,6 +93,42 @@ private fun KryActivity.selectionText(selected: Set<String>): String {
     val list = selected.mapNotNull { books.byChapter[it] }
     return "${list.distinctBy { it.book }.size} 本 · ${list.size} 单元"
 }
+/** Keep the visible draw and the settings draft intact until the user explicitly agrees. */
+private fun KryActivity.saveAndStartFree(opt: Options, plan: FreePlan, paused: ActiveInfo?) {
+    if (vm.busy != null || freeConfirmation != null || route.page != Page.FREE || vm.draft != opt) return
+    if (paused == null) {
+        launchGame(Slot.FREE, "自由练习", plan.words, opt.freeModes, settings = opt)
+        return
+    }
+    vm.work("正在核对题单", {
+        val next = Deck.make(plan.words, opt.freeModes, false, System.currentTimeMillis().toInt())
+        next to RunMetrics.from(dao.results(paused.run.id))
+    }) { (deck, stats) ->
+        if (isFinishing || isDestroyed || route.page != Page.FREE || vm.draft != opt) return@work
+        val accuracy = if (stats.firstTries == 0) "不计正确率" else "首答正确率 ${stats.accuracy}"
+        val info = "${paused.run.title}  ·  已答 ${stats.firstTries} / ${paused.run.questions} 题\n" +
+            "$accuracy\n\n未答题不算错。结算后，当前题单只能回看。\n新题单共 ${deck.words.size} 词、${deck.total} 题。"
+        val prompt = dialog().setTitle("结算当前题单并开始新一轮？")
+            .setMessage(info)
+            .setNegativeButton("返回设置", null)
+            .setPositiveButton("结算并开始") { _, _ ->
+                if (!isFinishing && !isDestroyed && route.page == Page.FREE && vm.draft == opt) {
+                    vm.work("正在更换题单", {
+                        launch(Slot.FREE, "自由练习", deck, opt, confirmedFree = paused)
+                    }) { task ->
+                        vm.dashboard = data.copy(options = opt, active = data.active.filterNot { it.run.kind == Slot.FREE })
+                        startGame(task)
+                        vm.automaticCopy(afterRound = true)
+                    }
+                }
+            }.create()
+        freeConfirmation = prompt
+        prompt.setOnDismissListener { if (freeConfirmation === prompt) freeConfirmation = null }
+        prompt.show()
+        prompt.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).requestFocus()
+    }
+}
+
 fun KryActivity.free(c: Stack) = with(c) {
     val opt = vm.draft
     val choices = data.sources()
@@ -100,7 +136,11 @@ fun KryActivity.free(c: Stack) = with(c) {
     val count = plan.words.size
     val paused = data.active.firstOrNull { it.run.kind == Slot.FREE }
     if (paused != null) {
-        card(0) { item("继续未完成的练习","配置只改变下一轮，错题回放方式即时生效。",I.PLAY) { resumeGame(paused.run.id) } }
+        card(0) {
+            item("继续上轮 · 剩余 ${paused.leftCount} 项","按原题单继续。开新题单前会询问是否结算。",I.PLAY) {
+                resumeGame(paused.run.id)
+            }
+        }
         gap(12)
     }
     fun Stack.source() {
@@ -182,16 +222,14 @@ fun KryActivity.free(c: Stack) = with(c) {
         box(1f) { source() }; gap(19); box(1f) { rules() }
     } else { source(); rules() }
     gap(18)
-    if (paused != null) {
-        button("保存并继续上轮",glyph = I.PLAY) {
-            vm.options(opt)
-            resumeGame(paused.run.id)
-        }
-    } else if (count > 0) {
-        button("开始练习 · $count 词",glyph = I.PLAY) {
-            launchGame(Slot.FREE,"自由练习",plan.words,opt.freeModes,settings = opt)
-        }
+    if (count > 0) {
+        button("保存并开始 · $count 词", glyph = I.PLAY) { saveAndStartFree(opt, plan, paused) }
     } else note("当前范围没有可练习的词，请调整来源或筛选条件。")
+    link("仅保存") {
+        vm.options(opt)
+        back()
+        tip(if (paused == null) "练习设置已保存" else "设置已保存，原题单可继续")
+    }
     if (plan.missingOnly.isNotEmpty()) {
         gap(10)
         button("只补缺例句的词 · ${plan.missingOnly.size} 词", false) {
@@ -203,7 +241,6 @@ fun KryActivity.free(c: Stack) = with(c) {
         val where = if (paused == null) "单独练拼写" else "另开专项拼写，保留上轮进度"
         note("范围内有 ${plan.missingCount} 词没有可填空例句。$where，不改原题型。")
     }
-    link("只保存设置") { vm.options(opt); back(); tip("范围已保留") }
 }
 
 fun KryActivity.openRange(exam: Boolean) {

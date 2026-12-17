@@ -270,6 +270,75 @@ class ProgressAndroidTest {
         assertEquals(1, progress.overview(day).today.firstTries)
     }
 
+    @Test fun replacementRequiresTheSameFreeCheckpointAndRollsBackWithTheNewDeck() {
+        val old = start()
+        old.correct()
+        old.save(old.pos.writing("ra"), ms = 110, now = noon + 110)
+        val consent = dao.activeRuns().single()
+        val next = Deck.make(words.takeLast(2), listOf(Mode.SPELL), false)
+        val changed = options.copy(goal = 17)
+        assertThrows(IllegalArgumentException::class.java) {
+            progress.launch(Slot.FREE, "新题单", next, changed)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            progress.launch(Slot.FREE, "空范围", Deck(emptyList(), emptyList(), 0), changed, consent)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            progress.launch(Slot.DRILL, "专项", next, changed, consent)
+        }
+        old.save(old.pos.writing("rai"), now = noon + 111)
+        assertThrows(IllegalArgumentException::class.java) {
+            progress.launch(Slot.FREE, "过期确认", next, changed, consent)
+        }
+        val current = dao.activeRuns().single()
+        assertThrows(IllegalStateException::class.java) {
+            progress.atomic {
+                progress.launch(Slot.FREE, "新题单", next, changed, current)
+                error("simulated failure before commit")
+            }
+        }
+        assertEquals(current, dao.activeRuns().single())
+        assertEquals("rai", old.resume().position.draft)
+        assertEquals(options, progress.overview().options)
+        assertEquals(1, dao.undoCount(old.id))
+        assertEquals(1, dao.runs(10,0).size)
+        assertEquals(1L, dao.countAttempts())
+    }
+
+    @Test fun confirmedFreeReplacementIsDurableAndLeavesUnrelatedDrillsAlone() {
+        reopenDisk()
+        val drill = start(slot = Slot.DRILL)
+        drill.save(drill.pos.writing("ov"))
+        val old = start()
+        old.correct()
+        old.move(Move.ANSWER, "no")
+        old.save(ms = 450)
+        val consent = dao.activeRuns().single { it.run.kind == Slot.FREE }
+        val next = Deck.make(words.takeLast(2), listOf(Mode.SPELL), false)
+        val settings = options.copy(goal = 17)
+        val fresh = progress.launch(Slot.FREE, "新题单", next, settings, consent)
+        assertThrows(IllegalArgumentException::class.java) {
+            progress.launch(Slot.FREE, "重复确认", next, settings, consent)
+        }
+        progress.checkpoint(old.run, old.pos, noon + 100, 100)
+        reopenDisk()
+        assertEquals(2, dao.activeRuns().size)
+        assertEquals("ov", drill.resume().position.draft)
+        val closed = dao.run(old.id)!!
+        assertTrue(closed.early && closed.ended >= closed.started)
+        assertEquals(452L, closed.elapsed)
+        assertNull(dao.front(old.id))
+        assertEquals(0, dao.undoCount(old.id))
+        assertEquals(2L, dao.countAttempts())
+        assertEquals("50%", RunMetrics.from(dao.results(old.id)).accuracy)
+        assertEquals(fresh.run.id, dao.active(Slot.FREE.name)!!.id)
+        assertEquals(settings, progress.overview().options)
+        val saved = progress.resume(fresh.run.id)
+        assertEquals(next.ids, saved.deck.ids)
+        assertEquals(0, saved.position.current)
+        assertEquals(0, saved.metrics.answers)
+    }
+
     @Test fun listeningFallbackAndFailedTransactionPreserveTheOriginalQuestion() {
         val r = start(modes = listOf(Mode.LISTEN))
         r.move(Move.SWITCH)

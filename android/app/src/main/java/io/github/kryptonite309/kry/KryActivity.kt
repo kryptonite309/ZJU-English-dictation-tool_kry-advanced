@@ -51,6 +51,7 @@ class KryActivity : ComponentActivity() {
     private var backdrop = ""
     private var wallTask: Job? = null
     private var overlay: View? = null
+    internal var freeConfirmation: AlertDialog? = null
     private var toast: Toast? = null
     var scroller: ScrollView? = null
     var quiz: QuizView? = null
@@ -135,6 +136,8 @@ class KryActivity : ComponentActivity() {
         super.onStop()
     }
     override fun onDestroy() {
+        freeConfirmation?.dismiss()
+        freeConfirmation = null
         vm.detach(this)
         ui.removeCallbacksAndMessages(null)
         quiz?.close()

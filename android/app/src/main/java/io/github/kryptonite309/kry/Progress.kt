@@ -170,18 +170,28 @@ class Progress(val db: StudyDb, private val builtIn: List<Chapter>, private val 
     }
     fun deck(id: String): Deck = dao.binary(id).use { Deck.thaw(it) }
 
-    fun launch(slot: Slot, title: String, deck: Deck, o: Options): PlayData {
+    /** Validate and serialize before touching the old queue. A dismissal or a failed insert leaves it resumable. */
+    fun launch(slot: Slot, title: String, deck: Deck, o: Options, confirmedFree: ActiveInfo? = null): PlayData {
+        require(deck.words.isNotEmpty() && deck.total > 0) { "这个范围没有可练习的词" }
+        val frozen = deck.freeze()
         val run = Run.new(slot, title, deck)
         val pos = deck.begin()
-        val frozen = deck.freeze()
-        atomic {
-            require(dao.active(slot.name) == null) { "这个模块有未完成的练习，请先继续或结算" }
+        return atomic {
+            val current = dao.active(slot.name)
+            if (confirmedFree == null) {
+                require(current == null) { "这个模块有未完成的练习，请先继续或结算" }
+            } else {
+                // Consent is for this exact checkpoint of the free slot, never another round or drill.
+                require(slot == Slot.FREE && current != null && current == confirmedFree.run &&
+                    dao.front(current.id)?.updated == confirmedFree.updated) { "当前题单已变化，请返回首页重新选择" }
+                closeRound(current.copy(ended = maxOf(current.started, run.started), early = true))
+            }
             dao.create(run)
             dao.putBinary(run.id, frozen)
             dao.save(front(run.id, pos, run.started))
             saveOptions(o)
+            playData(run, deck, pos)
         }
-        return playData(run, deck, pos)
     }
     private fun front(id: String, pos: Position, now: Long) = Front(id, pos.bytes(), now, pos.pending.size)
     private fun playData(run: Run, deck: Deck, position: Position): PlayData {
@@ -245,11 +255,15 @@ class Progress(val db: StudyDb, private val builtIn: List<Chapter>, private val 
     }
     private fun sync(run: Run, pos: Position, now: Long, delta: Long) {
         track(run.id, now, delta)
+        if (run.ended > 0) closeRound(run) else {
+            dao.update(run)
+            dao.save(front(run.id, pos, now))
+        }
+    }
+    private fun closeRound(run: Run) {
         dao.update(run)
-        if (run.ended > 0) {
-            dao.deleteFront(run.id)
-            dao.forget(run.id)
-        } else dao.save(front(run.id, pos, now))
+        dao.deleteFront(run.id)
+        dao.forget(run.id)
     }
 
     fun undo(id: String) = atomic {

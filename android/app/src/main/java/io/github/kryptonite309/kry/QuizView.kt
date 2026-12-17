@@ -459,6 +459,7 @@ class QuizView(val activity: KryActivity, private val root: Stack, val game: Gam
         val card = pos.card(g.deck)
         val choices = linkedMapOf<String,()->Unit>()
         choices["暂停并返回首页"] = { a.pauseGame() }
+        if (g.run.kind == Slot.FREE) choices["练习设置"] = { a.pauseGame(editFree = true) }
         if (!pos.feedback && card.mode != Mode.SHOW) {
             choices["查看提示"] = { reveal() }
             choices["跳过本题"] = { move(Move.PASS) }

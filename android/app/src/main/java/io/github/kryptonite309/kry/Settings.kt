@@ -31,7 +31,7 @@ fun KryActivity.settings(c: Stack) = with(c) {
     card(0) {
         item("新手练习",glyph=I.HINT,value=if (o.tutorial in 1..4) "继续" else "试做两题") { startGuide() }
         line(50)
-        item("关于大英默写器",glyph=I.INFO,value="v1.0.1") { go(Page.ABOUT) }
+        item("关于大英默写器",glyph=I.INFO,value="v1.0.2") { go(Page.ABOUT) }
     }
     gap(20)
     label("学习记录仅保存在这台设备上",13,p.dim,center=true)
@@ -99,7 +99,7 @@ fun KryActivity.about(c: Stack) = with(c) {
     card {
         label("大英默写器",24,bold=true)
         gap(6)
-        note("KRY 增强版   /   Android 1.0.1")
+        note("KRY 增强版   /   Android 1.0.2")
         gap(16)
         note("内置 book2 与 book3 共 32 个单元，合并后 1,544 个词条。学习、判题、统计和内置发音均可离线使用。")
     }
@@ -231,7 +231,7 @@ fun KryActivity.guide(c: Stack) = with(c) {
         }
         if (vm.guideRange.size == 3) label("✓  已跨书选中 3 个单元",15,p.good,true)
         gap(10)
-        note("正式入口在「自由练习 → 跨书选择范围 → 连续选择」。完成学习后，在统计页点日期可回看列表。")
+        note("在「自由练习」跨书选好单元，点「保存并开始」。有未完成题单时，确认结算才会开新一轮。「仅保存」保留上轮进度。")
         gap(8)
         note("只选例句填空时，缺少有效例句的词会自动补拼写。想单独补漏，可点「只补缺例句的词」。")
     }

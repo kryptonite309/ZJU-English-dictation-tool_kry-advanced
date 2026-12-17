@@ -98,18 +98,23 @@ fun KryActivity.home(c: Stack) = with(c) {
         }
     }
     val wrong = data.inBox(Box.WRONG).size + data.inBox(Box.OFTEN).size
-    fun Stack.mode(slot: Slot, glyph: I, subtitle: String, action: () -> Unit) = card(if (shortPhone) 12 else 15, weight = 1f) {
+    fun Stack.mode(slot: Slot, glyph: I, subtitle: String, action: () -> Unit) = card(0, weight = 1f) {
         val existing = data.active.firstOrNull { it.run.kind == slot }
+        val inset = if (shortPhone) 12 else 15
         minimumHeight = a.dp(if (shortPhone) 94 else 111)
+        // Reserve the same 48 dp row on both cards so the edit target never pushes a title down.
+        pad(inset, inset - 12, 0, inset)
         row {
+            pad(0, 0, inset - 12, 0)
             icon(glyph, if (existing == null) p.ink else p.good,22,24)
             spring()
-            icon(if (existing != null) I.PLAY else I.RIGHT,p.subtle,15)
+            if (slot == Slot.FREE && existing != null) {
+                icon(I.EDIT, p.ink, 19, 48, "练习设置") { openFree() }
+            } else icon(if (existing != null) I.PLAY else I.RIGHT, p.subtle, 15, 48)
         }
-        gap(if (shortPhone) 6 else 12)
-        label(slot.label,17,bold=true)
+        label(slot.label,17,bold=true).pad(0, 0, inset, 0)
         gap(4)
-        note(if (existing == null) subtitle else "继续 · 剩余 ${existing.leftCount} 项", 13)
+        note(if (existing == null) subtitle else "继续 · 剩余 ${existing.leftCount} 项", 13).pad(0, 0, inset, 0)
         press(p.ink, 20) { if (existing == null) action() else resumeGame(existing.run.id) }
     }
     fun Stack.modes() {
@@ -188,14 +193,14 @@ fun KryActivity.launchGame(slot: Slot, title: String, words: List<Word>, modes: 
 fun KryActivity.resumeGame(id: String) {
     vm.work("正在恢复进度", { resume(id) }) { task -> startGame(task) }
 }
-private fun KryActivity.startGame(task: PlayData) {
+internal fun KryActivity.startGame(task: PlayData) {
     vm.game = Game(task)
     vm.lastGoal = false
     vm.audioProblem = null
     vm.root(Page.HOME)
     go(Page.GAME,task.run.id)
 }
-fun KryActivity.pauseGame() {
+fun KryActivity.pauseGame(editFree: Boolean = false) {
     if (vm.busy != null) return
     quiz?.cancelDraft()
     speech.stop()
@@ -203,7 +208,10 @@ fun KryActivity.pauseGame() {
     vm.checkpoint(true)
     refresh {
         vm.game = null
-        tab(Page.HOME)
+        if (editFree) {
+            vm.root(Page.HOME)
+            openFree()
+        } else tab(Page.HOME)
     }
 }
 fun KryActivity.endGame() {
