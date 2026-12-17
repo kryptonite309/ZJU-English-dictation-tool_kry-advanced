@@ -166,7 +166,7 @@ fun KryActivity.wordPage(c: Stack) = with(c) {
         wordDefinition(word,true)
         gap(16)
         button("只练这个词", false, I.PLAY) {
-            val modes = Mode.entries.filter { it != Mode.SHOW && (it != Mode.CLOZE || word.examples.isNotEmpty()) }
+            val modes = Mode.entries.filter { it != Mode.SHOW && (it != Mode.CLOZE || word.hasCloze) }
             choose("选择练习题型",modes.map { it.label }) { launchGame(Slot.DRILL,word.term.short(26),listOf(word),listOf(modes[it])) }
         }
     }

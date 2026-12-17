@@ -10,6 +10,9 @@ import java.util.BitSet
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
+/** A preview does not count as an answer. Any other requested question already covers the word. */
+internal fun List<Mode>.clozeOnly() = Mode.CLOZE in this && none { it == Mode.LISTEN || it == Mode.SPELL }
+
 /** Stable IDs index a frozen deck. A retried blank always has the same sentence and first-attempt ID. */
 data class Task(val word: Int, val mode: Mode, val sample: Int = -1)
 data class Card(val id: Int, val word: Word, val mode: Mode, val sample: Cloze?) {
@@ -73,22 +76,23 @@ data class Deck(val words: List<Word>, val tasks: List<Task>, val previews: Int)
             Deck(words, tasks, previews)
         }
 
-        /** Each round picks one context per word. No empty cloze and no hidden fallback question. */
+        /** Build only new rounds here. Older frozen decks retain their original tasks and IDs. */
         fun make(source: List<Word>, modes: List<Mode>, preview: Boolean, seed: Int = 0): Deck {
             val types = modes.distinct().filterNot { it == Mode.SHOW }
             require(types.isNotEmpty()) { "至少保留一种题型" }
-            val words = mergeWords(source.asSequence()).values.filter { w ->
-                types.any { it != Mode.CLOZE } || w.examples.isNotEmpty()
+            val supplement = types.clozeOnly()
+            val words = mergeWords(source.asSequence()).values.map { word ->
+                if (word.examples.all { it.usable }) word else word.copy(examples = word.examples.filter { it.usable })
             }
-            require(words.isNotEmpty()) {
-                if (source.isNotEmpty()) "选中的词没有可填空例句，试试加入拼写" else "这个范围没有可练习的词"
-            }
+            require(words.isNotEmpty()) { "这个范围没有可练习的词" }
             require(words.size <= 50000) { "本轮词数过多，请缩小练习范围" }
             val tasks = buildList {
                 if (preview) for (i in words.indices) add(Task(i, Mode.SHOW))
                 for (type in types) for ((i, word) in words.withIndex()) {
                     if (type != Mode.CLOZE) add(Task(i, type))
                     else if (word.examples.isNotEmpty()) add(Task(i, type, Math.floorMod(seed + i, word.examples.size)))
+                    // Stay in the original word position, without adding a second pass.
+                    else if (supplement) add(Task(i, Mode.SPELL))
                 }
             }
             return Deck(words, tasks, if (preview) words.size else 0)

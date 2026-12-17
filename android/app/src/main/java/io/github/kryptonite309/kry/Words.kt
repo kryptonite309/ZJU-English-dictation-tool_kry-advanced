@@ -38,11 +38,17 @@ fun <T> rowsOf(values: Iterable<T>, f: (T) -> JSONArray): JSONArray =
 private val chinese = Regex("[\\u3400-\\u9fff]")
 private val headExample = Regex("^e\\.g\\.\\s*", RegexOption.IGNORE_CASE)
 
+// Unmarked text, a bare blank and an answer longer than the input limit are not usable questions.
+internal val Cloze.usable: Boolean
+    get() = answer.length in 1..512 && answer.isNotBlank() &&
+        "________" in prompt && prompt.any { it.isLetterOrDigit() }
+
 data class Word(
     val term: String, val meaning: String, val pos: String = "",
     val examples: List<Cloze> = emptyList(), val raw: String = ""
 ) {
     val id = key(term)
+    val hasCloze get() = examples.any { it.usable }
     val phrase by lazy(LazyThreadSafetyMode.PUBLICATION) { Answers.isPhrase(term) }
     // Textbook definitions often include an English gloss that gives away the answer.
     val gloss: String by lazy(LazyThreadSafetyMode.PUBLICATION) {

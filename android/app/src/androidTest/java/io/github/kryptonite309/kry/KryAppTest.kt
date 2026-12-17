@@ -221,6 +221,60 @@ class KryAppTest {
         assertEquals(1,testStore.archive.inspect(file).active)
     }
 
+    @Test fun clozeOnlyPreviewCoversAllUnitSixPartTwoWords() {
+        main {
+            vm.options(o.copy(units = setOf("book3\u001funit6-2"), freeModes = listOf(Mode.CLOZE)))
+            openFree()
+            val labels = children(surface).filterIsInstance<TextView>().map { it.text.toString() }.toList()
+            assertTrue("本轮覆盖 48 词" in labels)
+            assertTrue("例句填空 27 词 · 补拼写 21 词" in labels)
+            hit("开始练习 · 48 词")
+        }
+        await { route.page == Page.GAME && quiz != null && vm.busy == null }
+        main {
+            val g = vm.game!!
+            assertEquals(48, g.run.words)
+            assertEquals(48, g.run.questions)
+            assertEquals(21, g.deck.tasks.count { it.mode == Mode.SPELL })
+            assertEquals(27, g.deck.tasks.count { it.mode == Mode.CLOZE })
+            assertEquals(books.byChapter.getValue("book3\u001funit6-2").words.map { it.id }, g.deck.ids)
+            assertEquals(listOf(Mode.CLOZE), o.freeModes)
+        }
+        barrier()
+        assertEquals(0L, testStore.dao.countAttempts())
+    }
+
+    @Test fun catchUpButtonPreservesPausedFreeRoundAndNormalModes() {
+        open(listOf(Word("old", "旧"), Word("next", "下一个")))
+        var original = ""
+        main {
+            original = vm.game!!.run.id
+            edit().setText("ol")
+            pauseGame()
+        }
+        await { route.page == Page.HOME && vm.busy == null }
+        main {
+            val range = books.range("book3\u001funit5-1", "book3\u001funit7-2")
+            vm.options(o.copy(units = range, freeModes = listOf(Mode.CLOZE)))
+            openFree()
+            hit("只补缺例句的词 · 48 词")
+        }
+        await { route.page == Page.GAME && quiz != null && vm.busy == null }
+        main {
+            val g = vm.game!!
+            assertEquals(Slot.DRILL, g.run.kind)
+            assertEquals(48, g.deck.total)
+            assertTrue(g.deck.tasks.all { it.mode == Mode.SPELL })
+            assertTrue(g.deck.words.none { it.hasCloze })
+            assertEquals(listOf(Mode.CLOZE), o.freeModes)
+        }
+        barrier()
+        assertEquals(original, testStore.dao.active(Slot.FREE.name)!!.id)
+        assertEquals("ol", testStore.resume(original).position.draft)
+        assertEquals(listOf(Mode.CLOZE), testStore.overview().options.freeModes)
+        assertEquals(0L, testStore.dao.countAttempts())
+    }
+
     @Test fun crossBookSelectionAndGuideLeaveHistoryClean() {
         main {
             startGuide()

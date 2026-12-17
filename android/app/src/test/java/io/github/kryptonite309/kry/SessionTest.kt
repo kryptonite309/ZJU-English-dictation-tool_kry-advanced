@@ -85,7 +85,10 @@ class SessionTest {
         assertEquals("数\n一个",rows.first().meaning)
         assertEquals(5,catalog.selected(selected,Order.UNIT,Scope.WORD, Random(3)).size)
         assertEquals(1,catalog.selected(selected,Order.MIX,Scope.PHRASE,Random(3)).size)
-        assertEquals(1,Deck.make(rows,listOf(Mode.CLOZE),false).total)
+        val round = Deck.make(rows,listOf(Mode.CLOZE),false)
+        assertEquals(6, round.total)
+        assertEquals(1, round.tasks.count { it.mode == Mode.CLOZE })
+        assertEquals(5, round.tasks.count { it.mode == Mode.SPELL })
         assertEquals(defaults, Options.parse(defaults.json()))
     }
 

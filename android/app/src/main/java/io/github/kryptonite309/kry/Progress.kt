@@ -54,6 +54,12 @@ fun advance(previous: Schedule?, row: Attempt): Schedule {
     return Schedule(row.word, row.mode, due, row.day, stage, repaired, open.toString())
 }
 
+/** The count shown on screen and the start buttons must use the very same random draw. */
+data class FreePlan(
+    val available: Int, val words: List<Word>, val extraSpelling: Int,
+    val missingCount: Int, val missingOnly: List<Word>
+)
+
 data class Dashboard(
     val options: Options, val active: List<ActiveInfo>, val marks: Map<String, Mark>,
     val schedules: List<Schedule>, val folders: List<Folder>, val clips: Map<String, Set<String>>,
@@ -88,6 +94,16 @@ data class Dashboard(
             if (o.order == Order.SOURCE) selected else selected.shuffled()
         }
         return list.filter { !o.skipMastered || source == "master" || marks[it.id]?.group != Box.MASTER }
+    }
+
+    fun freePlan(catalog: Catalog, o: Options): FreePlan {
+        val selected = freeWords(catalog, o)
+        val limit = o.perRound.takeIf { it > 0 } ?: selected.size
+        val words = selected.take(limit)
+        val missing = selected.filterNot { it.hasCloze }
+        val spelling = if (o.freeModes.clozeOnly()) words.count { !it.hasCloze } else 0
+        // A catch-up round applies the same cap *after* filtering the entire selected range.
+        return FreePlan(selected.size, words, spelling, missing.size, missing.take(limit))
     }
 
     fun newWords(catalog: Catalog, o: Options = options): List<Word> {

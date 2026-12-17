@@ -38,7 +38,8 @@ private fun Stack.modeSelector(current: List<Mode>, update: (List<Mode>) -> Unit
         }
     }
     gap(7)
-    note("按勾选顺序出题。缺少可填空例句的词会跳过该题型。")
+    note(if (current.clozeOnly()) "仅选例句填空时，缺少有效例句的词会在原位置改练拼写。"
+        else "按勾选顺序出题。已选听写或拼写时，缺少有效例句的词不再额外补题。")
 }
 
 fun KryActivity.daily(c: Stack) = with(c) {
@@ -95,9 +96,8 @@ private fun KryActivity.selectionText(selected: Set<String>): String {
 fun KryActivity.free(c: Stack) = with(c) {
     val opt = vm.draft
     val choices = data.sources()
-    val selected = data.freeWords(books,opt.copy(order = Order.SOURCE))
-    val eligible = if (opt.freeModes == listOf(Mode.CLOZE)) selected.count { it.examples.isNotEmpty() } else selected.size
-    val count = if (opt.perRound > 0) minOf(opt.perRound,eligible) else eligible
+    val plan = data.freePlan(books,opt)
+    val count = plan.words.size
     val paused = data.active.firstOrNull { it.run.kind == Slot.FREE }
     if (paused != null) {
         card(0) { item("继续未完成的练习","配置只改变下一轮，错题回放方式即时生效。",I.PLAY) { resumeGame(paused.run.id) } }
@@ -121,7 +121,7 @@ fun KryActivity.free(c: Stack) = with(c) {
                 }
             }
             line(15)
-            item("每轮词数","按范围去重后可练 $eligible 词",value = if (opt.perRound == 0) "不限" else "${opt.perRound} 词") {
+            item("每轮词数","按范围去重后可练 ${plan.available} 词",value = if (opt.perRound == 0) "不限" else "${opt.perRound} 词") {
                 number("每轮抽取多少词（0 表示不限）",opt.perRound,0..10000) {
                     vm.draft = opt.copy(perRound = it); render(true)
                 }
@@ -144,6 +144,16 @@ fun KryActivity.free(c: Stack) = with(c) {
     fun Stack.rules() {
         heading("题型与顺序")
         modeSelector(opt.freeModes) { vm.draft = opt.copy(freeModes = it) }
+        if (Mode.CLOZE in opt.freeModes) {
+            gap(10)
+            card(14) {
+                val round = if (paused == null) "本轮" else "下轮"
+                label("${round}覆盖 $count 词",17,bold = true)
+                gap(5)
+                val blanks = plan.words.count { it.hasCloze }
+                note("例句填空 $blanks 词 · 补拼写 ${plan.extraSpelling} 词")
+            }
+        }
         heading("答错后")
         card(0) {
             Retry.entries.forEachIndexed { i, retry ->
@@ -172,14 +182,26 @@ fun KryActivity.free(c: Stack) = with(c) {
         box(1f) { source() }; gap(19); box(1f) { rules() }
     } else { source(); rules() }
     gap(18)
-    button(if (paused == null) "开始练习 · $count 词" else "保存并继续上轮", glyph = I.PLAY) {
-        if (paused != null) {
+    if (paused != null) {
+        button("保存并继续上轮",glyph = I.PLAY) {
             vm.options(opt)
             resumeGame(paused.run.id)
-        } else {
-            val list = data.freeWords(books,opt).filter { opt.freeModes != listOf(Mode.CLOZE) || it.examples.isNotEmpty() }.take(count)
-            launchGame(Slot.FREE,"自由练习",list,opt.freeModes,settings = opt)
         }
+    } else if (count > 0) {
+        button("开始练习 · $count 词",glyph = I.PLAY) {
+            launchGame(Slot.FREE,"自由练习",plan.words,opt.freeModes,settings = opt)
+        }
+    } else note("当前范围没有可练习的词，请调整来源或筛选条件。")
+    if (plan.missingOnly.isNotEmpty()) {
+        gap(10)
+        button("只补缺例句的词 · ${plan.missingOnly.size} 词", false) {
+            // Never replace an unfinished round or change the user's normal question types.
+            val slot = if (paused == null) Slot.FREE else Slot.DRILL
+            launchGame(slot,"例句补漏 · 拼写",plan.missingOnly,listOf(Mode.SPELL),settings = opt)
+        }
+        gap(6)
+        val where = if (paused == null) "单独练拼写" else "另开专项拼写，保留上轮进度"
+        note("范围内有 ${plan.missingCount} 词没有可填空例句。$where，不改原题型。")
     }
     link("只保存设置") { vm.options(opt); back(); tip("范围已保留") }
 }

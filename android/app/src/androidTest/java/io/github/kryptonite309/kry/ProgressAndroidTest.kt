@@ -419,11 +419,23 @@ class ProgressAndroidTest {
         assertEquals(4, state.examPlan(c, o)!!.quota)
         val fresh = state.newWords(c, o)
         assertEquals(listOf("rain", "look up", "dot"), fresh.map { it.id })
-        val r = start(fresh, Slot.NEW, listOf(Mode.CLOZE), o)
-        assertEquals(2, r.deck.previews)
-        repeat(2) { r.move(Move.NEXT) }
+        val r = start(fresh, Slot.NEW, listOf(Mode.CLOZE), o.copy(modes = listOf(Mode.CLOZE)))
+        assertEquals(3, r.deck.previews)
+        repeat(3) { r.move(Move.NEXT) }
         repeat(2) { r.correct() }
         assertEquals(listOf("dot"), progress.overview(day).newWords(c, o).map { it.id })
+        assertEquals(Mode.SPELL, r.card.mode)
+        r.save(r.pos.writing("do"))
+        progress.saveOptions(o.copy(modes = listOf(Mode.LISTEN)))
+        assertEquals("do", r.resume().position.draft)
+        assertEquals(Mode.SPELL, r.card.mode)
+        r.correct()
+        assertTrue(r.pos.done)
+        assertEquals(listOf("CLOZE", "CLOZE", "SPELL"), dao.attempts(r.id).map { it.mode })
+        assertTrue(dao.mark("dot")!!.learned)
+        assertNull(dao.scheduled("dot", "CLOZE"))
+        assertNotNull(dao.scheduled("dot", "SPELL"))
+        assertTrue(progress.overview(day).newWords(c, o).isEmpty())
     }
 
     @Test fun thousandDurableCommitsAndChunkedDeckSurviveReopen() {

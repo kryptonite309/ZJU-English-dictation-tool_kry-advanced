@@ -63,8 +63,8 @@ def examine(path, tools):
         exe = ".exe" if sys.platform == "win32" else ""
         aapt = tools / ("aapt2" + exe)
         attrs = run(aapt, "dump", "badging", path)
-        require(("package: name='" + PACKAGE + "'") in attrs and "versionName='1.0.0'" in attrs
-                and "versionCode='10000'" in attrs, "Package or version mismatch")
+        require(("package: name='" + PACKAGE + "'") in attrs and "versionName='1.0.1'" in attrs
+                and "versionCode='10001'" in attrs, "Package or version mismatch")
         require(re.search(r"^(?:minSdkVersion|sdkVersion):'26'\s*$", attrs, re.M) and
                 re.search(r"^targetSdkVersion:'36'\s*$", attrs, re.M), "Wrong SDK range")
         require("application-debuggable" not in attrs, "Debuggable release")
@@ -79,7 +79,7 @@ def examine(path, tools):
         require(digest is not None and "Verified using v2 scheme (APK Signature Scheme v2): true" in verification,
                 "APK signature verification failed")
         result.update(certificate=digest.group(1).lower(),permissions=permissions,package=PACKAGE,
-                      minSdk=26,targetSdk=36,versionName="1.0.0")
+                      minSdk=26,targetSdk=36,versionName="1.0.1")
     return result
 
 
