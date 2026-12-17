@@ -2572,8 +2572,23 @@ namespace EnglishDictationTool
             bool atEnd = !practice.Current.active && engine.CurrentIndex == engine.CurrentDeck.Count
                 && ((awaitingFreeSummary && currentWord == null) || freeFeedback != null);
             if (!practice.Current.active && !atEnd) return;
-            bool restore = practice.UndoIsMastery(notebooks);
-            int from = logArea.ReversalTime;
+            var restore = practice.MasteryToUndo(notebooks);
+            WordEntry word = logArea.ChangeWithMastery(restore, study.Settings.reduceMotion,
+                delegate { return ApplyFreeUndo(atEnd); }, logArea.ReversalTime);
+            if (word != null)
+            {
+                if (restore == null) logArea.DismissMastery();
+                UpdateFreeProgress();
+                freeProgress.ResetFeedback(ledger.Snapshot(DateTime.Now));
+                UpdateDailyButtons();
+                UpdateFreeHistoryButtons();
+            }
+            AppendToLog(word == null ? "当前练习没有可安全撤销的操作。" :
+                "已撤销：" + GameEngine.CleanEnglish(word), "normal");
+        }
+
+        private WordEntry ApplyFreeUndo(bool atEnd)
+        {
             WordEntry word = null;
             ProgressFiles.Run(projectRoot, delegate
             {
@@ -2595,17 +2610,7 @@ namespace EnglishDictationTool
                 else practice.SavePosition(engine, inputLine.Text, exampleRevealStage,
                     freeDictationMeaningShown, false);
             });
-            if (word != null)
-            {
-                logArea.DismissMastery();
-                UpdateFreeProgress();
-                freeProgress.ResetFeedback(ledger.Snapshot(DateTime.Now));
-                UpdateDailyButtons();
-                UpdateFreeHistoryButtons();
-                if (restore) logArea.ShowMastery(GameEngine.CleanEnglish(word), study.Settings.reduceMotion, from);
-            }
-            AppendToLog(word == null ? "当前练习没有可安全撤销的操作。" :
-                "已撤销：" + GameEngine.CleanEnglish(word), "normal");
+            return word;
         }
 
         private static string ShortcutText(Keys shortcut)
@@ -2621,18 +2626,21 @@ namespace EnglishDictationTool
             if (freeFeedback != null || freePaused || freeSummary != null) return;
             if (!DisplayedFreeTaskIsCurrent()) return;
             freePronouncer.Stop();
-            WordEntry mastered = null;
-            practice.RecordAction(engine, notebooks, study.Settings.undoLimit, delegate
+            WordEntry mastered = logArea.ChangeWithMastery(currentWord, study.Settings.reduceMotion, delegate
             {
-                mastered = engine.MasterCurrent();
-                AskNextQuestion();
+                WordEntry word = null;
+                practice.RecordAction(engine, notebooks, study.Settings.undoLimit, delegate
+                {
+                    word = engine.MasterCurrent();
+                    AskNextQuestion();
+                });
+                return word;
             });
             if (mastered == null)
             {
                 AppendToLog("当前没有可斩的单词。", "normal");
                 return;
             }
-            logArea.ShowMastery(GameEngine.CleanEnglish(mastered), study.Settings.reduceMotion);
             freeProgress.ShowMastered(appearance.MasteryDetail(mastered), ledger.Snapshot(DateTime.Now),
                 study.Settings.reduceMotion);
         }
@@ -3800,6 +3808,7 @@ namespace EnglishDictationTool
                 homeDashboard.SetAppearance(appearance);
                 homeDashboard.SetPlaybackActive(ContainsFocus && WindowState != FormWindowState.Minimized);
             }
+            logArea.PrepareMastery(study.Settings.reduceMotion, delegate { return currentWord; });
             logArea.SetAppearance(appearance, "free");
             TextAppearance input = appearance.Settings.text["normal"];
             freeAnswerBar.Apply(input);

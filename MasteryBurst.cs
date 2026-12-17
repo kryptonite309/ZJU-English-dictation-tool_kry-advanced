@@ -11,13 +11,17 @@ namespace EnglishDictationTool
     {
         internal const int End = 970;
         private const int Launch = 492;
-        private static readonly Color Snow = Color.FromArgb(245, 250, 255);
-        private static readonly Color Edge = Color.FromArgb(147, 217, 255);
+        internal static readonly Color Snow = Color.FromArgb(245, 250, 255);
+        internal static readonly Color Edge = Color.FromArgb(147, 217, 255);
         private static readonly Color Shade = Color.FromArgb(3, 6, 12);
         private readonly string word;
         private readonly int reverseFrom;
+        private PointF[] offsets;
+        internal string Word { get { return word; } }
+        internal int RestoreAt { get { return reverseFrom; } }
         private SlicedWord shape;
         internal readonly bool Still;
+        internal volatile int Displayed;
         internal bool Restoring { get { return reverseFrom >= 0; } }
         internal int Duration { get { return Still ? 540 : Restoring ? reverseFrom * 2 / 3 + 245 : End; } }
 
@@ -35,7 +39,7 @@ namespace EnglishDictationTool
 
         private static float Unit(float t) { return Math.Max(0, Math.Min(1, t)); }
         private static float Ease(float t) { t = 1 - Unit(t); return 1 - t * t * t; }
-        private static Color Fade(Color color, float opacity)
+        internal static Color Fade(Color color, float opacity)
         {
             return Color.FromArgb((int)(255 * Unit(opacity)), color);
         }
@@ -55,102 +59,107 @@ namespace EnglishDictationTool
             return Still ? 0 : Restoring ? Math.Max(0, reverseFrom - elapsed * 3 / 2) : elapsed;
         }
 
+        internal bool Opaque(int elapsed)
+        {
+            return elapsed < Duration && (Still || (Frame(elapsed) <= Launch
+                && (!Restoring || elapsed <= Duration - 115)));
+        }
+
+        internal SlicedWord.Piece Prepare()
+        {
+            if (shape == null)
+            {
+                shape = new SlicedWord(word);
+                offsets = new PointF[shape.Cuts.Length];
+            }
+            return shape.Stage(0)[0];
+        }
+
         internal void Draw(Graphics g, Size viewport, int elapsed)
         {
             if (elapsed >= Duration || viewport.Width < 60 || viewport.Height < 32) return;
-            if (shape == null) shape = new SlicedWord(word);
-            int time = Frame(elapsed);
+            using (var ink = new SoftwareInk(g)) Draw(ink, viewport, elapsed);
+        }
+
+        // Both backends evaluate the same continuous clock. A slow paint or a
+        // different display rate changes sampling, never the cuts or their speed.
+        internal void Draw(IMasteryInk ink, Size viewport, float elapsed)
+        {
+            if (shape == null) Prepare();
+            float time = Still ? 0 : Restoring ? Math.Max(0, reverseFrom - elapsed * 1.5f) : elapsed;
             float alpha = Still || !Restoring ? 1 : Unit((Duration - elapsed) / 115f);
             float reveal = Unit((time - Launch) / 395f);
-            float w = viewport.Width, h = viewport.Height;
-            float scale = Math.Min(w / 895f, h / 251f);
-            var saved = g.Save();
-            try
+            float scale = Math.Min(viewport.Width / 895f, viewport.Height / 251f);
+            float focus = Still || Restoring ? 1 : 1 - .075f * (1 - Ease(time / 64f));
+            // A late undo used to spend its first refreshes drawing a fully
+            // transparent frame. Reveal the distant shards immediately. A live
+            // reversal still uses exactly the opacity of the interrupted frame.
+            float veil = reverseFrom == End ? Math.Max(.10f, 1 - reveal) : 1 - reveal;
+            ink.Begin(viewport, scale * focus, Fade(Shade, veil * alpha));
+            if (Still)
             {
-                float veil = (1 - reveal) * alpha;
-                if (veil > 0)
-                    using (var ink = new SolidBrush(Fade(Shade, veil)))
-                        g.FillRectangle(ink, 0, 0, w, h);
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.TranslateTransform(w / 2, h / 2);
-                g.ScaleTransform(scale, scale);
-                if (Still)
-                {
-                    g.TranslateTransform(0, -16);
-                    DrawPieces(g, 0, 1);
-                    g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                    using (var label = new Font("Microsoft YaHei UI", 19, FontStyle.Bold, GraphicsUnit.Pixel))
-                    using (var center = new StringFormat { Alignment = StringAlignment.Center })
-                    using (var brush = new SolidBrush(Edge))
-                        g.DrawString(Restoring ? "已还原" : "已掌握", label, brush, 0, shape.Height / 2 + 10, center);
-                    return;
-                }
-
-                float focus = 1 - .075f * (1 - Ease(time / 64f));
-                if (Restoring) focus = 1;
-                g.ScaleTransform(focus, focus);
-                DrawPieces(g, time, alpha);
-                for (int i = 0; i < shape.Cuts.Length; i++)
-                    DrawCut(g, shape.Cuts[i], time, i == shape.Cuts.Length - 1, w / scale);
-                if (time >= Launch && time < End) DrawFilings(g, time);
-                if (Restoring && time == 0)
-                    DrawJoinLight(g, elapsed - reverseFrom * 2 / 3, alpha);
+                var software = (SoftwareInk)ink;
+                software.ShiftForCaption();
+                DrawPieces(ink, 0, 1);
+                software.Caption(Restoring ? "已还原" : "已掌握", shape.Height);
+                return;
             }
-            finally { g.Restore(saved); }
+
+            DrawPieces(ink, time, alpha);
+            for (int i = 0; i < shape.Cuts.Length; i++)
+                DrawCut(ink, shape.Cuts[i], time, i == shape.Cuts.Length - 1, viewport.Width / scale);
+            if (time >= Launch && time < End) DrawFilings(ink, time);
+            if (Restoring && time == 0)
+            {
+                float ms = elapsed - reverseFrom * 2 / 3;
+                if (ms < 168) ink.Reflection(shape.Stage(0)[0],
+                    (shape.Width + 128) * (Unit(ms / 168f) - .5f), shape.Height + 18, alpha);
+            }
         }
 
-        private void DrawPieces(Graphics g, int time, float alpha)
+        private void DrawPieces(IMasteryInk ink, float time, float alpha)
         {
             int count = 0;
-            while (count < shape.Cuts.Length && time >= shape.Cuts[count].Time) count++;
-            var parts = shape.Stage(count);
-            float flight = Unit((time - Launch) / (float)(End - Launch));
-            using (var fill = new SolidBrush(Fade(Snow, alpha)))
+            while (count < shape.Cuts.Length && time >= shape.Cuts[count].Time)
             {
-                for (int i = 0; i < parts.Count; i++)
+                var blade = shape.Cuts[count];
+                float amount = Ease((time - blade.Time) / 63f);
+                float gap = count == shape.Cuts.Length - 1 ? 5 : 1.9f;
+                offsets[count++] = new PointF(amount * (blade.U * 2.8f - blade.V * gap),
+                    amount * (blade.V * 2.8f + blade.U * gap));
+            }
+            var parts = shape.Stage(count);
+            float flight = Unit((time - Launch) / (End - Launch));
+            for (int i = 0; i < parts.Count; i++)
+            {
+                var piece = parts[i];
+                float x = 0, y = 0, radians = 0, opacity = alpha;
+                for (int j = 0; j < count; j++)
                 {
-                    var piece = parts[i];
-                    var path = piece.Ink;
-                    var box = piece.Bounds;
-                    float x = 0, y = 0;
-                    // Slide the two halves apart along the blade and its normal.
-                    // All descendants inherit their parent's displacement.
-                    for (int j = 0; j < count; j++)
-                    {
-                        var blade = shape.Cuts[j];
-                        float sign = (piece.Mask & (1 << j)) == 0 ? -1 : 1;
-                        float amount = sign * Ease((time - blade.Time) / 63f);
-                        float gap = j == shape.Cuts.Length - 1 ? 5 : 1.9f;
-                        x += amount * (blade.U * 2.8f - blade.V * gap);
-                        y += amount * (blade.V * 2.8f + blade.U * gap);
-                    }
-                    var frame = g.Save();
-                    if (flight > 0)
-                    {
-                        int seed = i + piece.Mask * 31 + 1;
-                        float cx = box.Left + box.Width / 2, cy = box.Top + box.Height / 2;
-                        float vx = 324 * cx / shape.Width + 147 * Noise(seed);
-                        float vy = 226 * cy / shape.Height + 120 * Noise(seed + 7) - 72;
-                        x += vx * flight;
-                        y += (vy + 152 * flight) * flight;
-                        // The linear and angular impulses are constant. Gravity
-                        // accelerates the shards downwards as they leave the word.
-                        g.TranslateTransform(x + cx, y + cy);
-                        g.RotateTransform(214 * Noise(seed + 53) * flight);
-                        g.TranslateTransform(-cx, -cy);
-                        float fade = Unit((1 - flight) / (.63f + .20f * Noise(seed + 13)));
-                        fill.Color = Fade(Snow, alpha * fade * fade);
-                    }
-                    else g.TranslateTransform(x, y);
-                    g.FillPath(fill, path);
-                    g.Restore(frame);
+                    float sign = (piece.Mask & (1 << j)) == 0 ? -1 : 1;
+                    x += sign * offsets[j].X;
+                    y += sign * offsets[j].Y;
                 }
+                if (flight > 0)
+                {
+                    int seed = i + piece.Mask * 31 + 1;
+                    var box = piece.Bounds;
+                    float cx = box.Left + box.Width / 2, cy = box.Top + box.Height / 2;
+                    float vx = 324 * cx / shape.Width + 147 * Noise(seed);
+                    float vy = 226 * cy / shape.Height + 120 * Noise(seed + 7) - 72;
+                    x += vx * flight;
+                    y += (vy + 152 * flight) * flight;
+                    radians = (float)(214 * Math.PI / 180) * Noise(seed + 53) * flight;
+                    float fade = Unit((1 - flight) / (.63f + .20f * Noise(seed + 13)));
+                    opacity *= reverseFrom == End ? Math.Max(.32f, fade * fade) : fade * fade;
+                }
+                if (opacity >= 1 / 255f) ink.Piece(piece, x, y, radians, opacity);
             }
         }
 
-        private void DrawCut(Graphics g, SlicedWord.Cut cut, int time, bool last, float width)
+        private void DrawCut(IMasteryInk ink, SlicedWord.Cut cut, float time, bool last, float width)
         {
-            int dt = time - cut.Time;
+            float dt = time - cut.Time;
             float life = last ? 162 : 116;
             if (dt < -22 || dt > life) return;
             float power = Unit(1 - Math.Max(0, dt) / life);
@@ -158,93 +167,144 @@ namespace EnglishDictationTool
             float start = -length + .38f * length * Ease((dt - 28) / life);
             float end = length * (2 * Unit((dt + 22) / 44f) - 1);
             if (end - start < 1) return;
-            var saved = g.Save();
-            g.TranslateTransform(cut.X, cut.Y);
-            g.RotateTransform((float)(Math.Atan2(cut.V, cut.U) * 180 / Math.PI));
             if (Restoring)
             {
-                // During rewind the fracture closes inward to a fine seam.
                 float radius = Math.Min(238, length) * Unit((dt + 22) / 69f);
-                Streak(g, -radius, radius, .85f * power, .68f * power);
+                Streak(ink, cut, -radius, radius, .85f * power, .68f * power);
+                return;
             }
-            else
+            float r = (last ? 3.6f : 1.8f) * power;
+            Streak(ink, cut, start, end, r, power);
+            if (dt > -20 && dt < 26)
             {
-                float r = (last ? 3.6f : 1.8f) * power;
-                Streak(g, start, end, r, power);
-                if (dt > -20 && dt < 26)
-                {
-                    // A short, pointed glint rides the leading edge of the cut.
-                    float tip = end - 42;
-                    Streak(g, tip - 114, tip + 53, r * 1.12f, power);
-                    var cross = g.Save();
-                    g.TranslateTransform(tip, 0);
-                    g.RotateTransform(83);
-                    Streak(g, -19, 19, .96f, power);
-                    g.Restore(cross);
-                }
-                if (dt > -7 && dt < 69)
-                {
-                    g.TranslateTransform(0, 4 + 6 * (1 - power));
-                    Streak(g, start * .66f, end * .95f, .45f, .55f * power);
-                }
+                float tip = end - 42;
+                Streak(ink, cut, tip - 114, tip + 53, r * 1.12f, power);
+                float degrees = (float)(Math.Atan2(cut.V, cut.U) * 180 / Math.PI) + 83;
+                var cross = new SlicedWord.Cut(0, cut.X + tip * cut.U, cut.Y + tip * cut.V, degrees);
+                Streak(ink, cross, -19, 19, .96f, power);
             }
-            g.Restore(saved);
+            if (dt > -7 && dt < 69)
+                Streak(ink, cut, start * .66f, end * .95f, .45f, .55f * power, 4 + 6 * (1 - power));
         }
 
-        private static void Streak(Graphics g, float start, float end, float radius, float strength)
+        private static void Streak(IMasteryInk ink, SlicedWord.Cut line, float start, float end,
+            float radius, float strength, float side = 0)
         {
             if (radius <= 0 || strength <= 0 || end - start < 1) return;
             float center = (start + end) / 2;
-            var points = new[] { new PointF(start, 0), new PointF(), new PointF(end, 0), new PointF() };
-            using (var ink = new SolidBrush(Edge))
+            float x = line.X + center * line.U - side * line.V;
+            float y = line.Y + center * line.V + side * line.U;
+            for (int i = 3; i >= 0; i--)
             {
-                for (int i = 3; i >= 0; i--)
-                {
-                    float size = radius * (1 + i * i * .84f);
-                    points[1] = new PointF(center, -size);
-                    points[3] = new PointF(center, size);
-                    ink.Color = i == 0 ? Fade(Color.White, strength)
-                        : Fade(Edge, strength * .57f / (i * i));
-                    g.FillPolygon(ink, points);
-                }
+                float size = radius * (1 + i * i * .84f);
+                Color color = i == 0 ? Fade(Color.White, strength) : Fade(Edge, strength * .57f / (i * i));
+                if (color.A > 0) ink.Diamond(x, y, line.U, line.V, (end - start) / 2, size, color);
             }
         }
 
-        private void DrawFilings(Graphics g, int time)
+        private void DrawFilings(IMasteryInk ink, float time)
         {
             float t = Unit((time - Launch) / 428f);
             if (t >= 1) return;
-            using (var pen = new Pen(Fade(Edge, (1 - t) * .92f), 1))
+            var color = Fade(Edge, (1 - t) * .92f);
+            for (int i = 0; i < 40; i++)
             {
-                for (int i = 0; i < 40; i++)
-                {
-                    float ox = shape.Width * .47f * Noise(i + 19), oy = shape.Height * .39f * Noise(i + 2);
-                    float dx = 120 * Noise(i + 9) + ox * .73f;
-                    float dy = 160 * Noise(i + 82) + oy - 31;
-                    float x = ox + dx * t, y = oy + (dy + 78 * t) * t;
-                    float tail = (1 - t) * (1 + Noise(i + 29)) * .065f;
-                    pen.Width = 1.15f + Noise(i + 67) * .58f;
-                    g.DrawLine(pen, x, y, x + dx * tail, y + dy * tail);
-                }
+                float ox = shape.Width * .47f * Noise(i + 19), oy = shape.Height * .39f * Noise(i + 2);
+                float dx = 120 * Noise(i + 9) + ox * .73f;
+                float dy = 160 * Noise(i + 82) + oy - 31;
+                float x = ox + dx * t, y = oy + (dy + 78 * t) * t;
+                float tail = (1 - t) * (1 + Noise(i + 29)) * .065f;
+                ink.Spark(new PointF(x, y), new PointF(x + dx * tail, y + dy * tail),
+                    1.15f + Noise(i + 67) * .58f, color);
             }
         }
+    }
 
-        private void DrawJoinLight(Graphics g, int ms, float alpha)
+    internal interface IMasteryInk
+    {
+        void Begin(Size size, float scale, Color background);
+        void Piece(SlicedWord.Piece part, float x, float y, float radians, float alpha);
+        void Diamond(float x, float y, float u, float v, float half, float radius, Color color);
+        void Spark(PointF start, PointF end, float width, Color color);
+        void Reflection(SlicedWord.Piece word, float x, float height, float alpha);
+    }
+
+    // Used for reduced motion, printing and machines without hardware composition.
+    internal sealed class SoftwareInk : IMasteryInk, IDisposable
+    {
+        private readonly Graphics g;
+        private readonly GraphicsState saved;
+        private readonly SolidBrush fill = new SolidBrush(Color.White);
+        private readonly Pen pen = new Pen(Color.White);
+        private readonly PointF[] points = new PointF[4];
+
+        internal SoftwareInk(Graphics graphics) { g = graphics; saved = g.Save(); }
+        public void Dispose() { g.Restore(saved); fill.Dispose(); pen.Dispose(); }
+
+        public void Begin(Size size, float scale, Color background)
         {
-            // A single soft reflection runs across the reassembled letters.
-            if (ms >= 168) return;
-            float t = Unit(ms / 168f);
-            float x = (shape.Width + 128) * (t - .5f);
-            float height = shape.Height + 18;
-            var saved = g.Save();
-            g.SetClip(shape.Stage(0)[0].Ink, CombineMode.Intersect);
+            if (background.A != 0)
+            {
+                fill.Color = background;
+                g.FillRectangle(fill, 0, 0, size.Width, size.Height);
+            }
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TranslateTransform(size.Width / 2f, size.Height / 2f);
+            g.ScaleTransform(scale, scale);
+        }
+
+        internal void ShiftForCaption() { g.TranslateTransform(0, -16); }
+        internal void Caption(string text, float height)
+        {
+            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            fill.Color = MasteryBurst.Edge;
+            using (var label = new Font("Microsoft YaHei UI", 19, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var center = new StringFormat { Alignment = StringAlignment.Center })
+                g.DrawString(text, label, fill, 0, height / 2 + 10, center);
+        }
+
+        public void Piece(SlicedWord.Piece part, float x, float y, float radians, float alpha)
+        {
+            var frame = g.Save();
+            if (radians != 0)
+            {
+                var box = part.Bounds;
+                float cx = box.Left + box.Width / 2, cy = box.Top + box.Height / 2;
+                g.TranslateTransform(x + cx, y + cy);
+                g.RotateTransform((float)(radians * 180 / Math.PI));
+                g.TranslateTransform(-cx, -cy);
+            }
+            else g.TranslateTransform(x, y);
+            fill.Color = MasteryBurst.Fade(MasteryBurst.Snow, alpha);
+            g.FillPath(fill, part.Ink);
+            g.Restore(frame);
+        }
+
+        public void Diamond(float x, float y, float u, float v, float half, float radius, Color color)
+        {
+            points[0] = new PointF(x - u * half, y - v * half);
+            points[1] = new PointF(x + v * radius, y - u * radius);
+            points[2] = new PointF(x + u * half, y + v * half);
+            points[3] = new PointF(x - v * radius, y + u * radius);
+            fill.Color = color;
+            g.FillPolygon(fill, points);
+        }
+
+        public void Spark(PointF start, PointF end, float width, Color color)
+        {
+            pen.Width = width; pen.Color = color;
+            g.DrawLine(pen, start, end);
+        }
+
+        public void Reflection(SlicedWord.Piece word, float x, float height, float alpha)
+        {
+            g.SetClip(word.Ink, CombineMode.Intersect);
             using (var brush = new LinearGradientBrush(new PointF(x - 55, 0), new PointF(x + 55, 24),
-                Fade(Edge, 0), Fade(Edge, alpha)))
+                MasteryBurst.Fade(MasteryBurst.Edge, 0), MasteryBurst.Fade(MasteryBurst.Edge, alpha)))
             {
                 brush.SetBlendTriangularShape(.5f);
                 g.FillRectangle(brush, x - 55, -height / 2, 110, height);
             }
-            g.Restore(saved);
         }
     }
 }

@@ -38,13 +38,27 @@ namespace EnglishDictationTool
                     {
                         ink = new GraphicsPath(FillMode.Winding);
                         foreach (var points in Rings) ink.AddPolygon(points);
-                        Bounds = ink.GetBounds();
                     }
                     return ink;
                 }
             }
 
-            internal Piece(int mask, List<PointF[]> rings) { Mask = mask; Rings = rings; }
+            internal Piece(int mask, List<PointF[]> rings)
+            {
+                Mask = mask; Rings = rings;
+                // The GPU never needs a GDI+ path. Compute the rotation centre
+                // directly from these flattened contours for both backends.
+                float x0 = float.MaxValue, x1 = float.MinValue, y0 = x0, y1 = x1;
+                foreach (var ring in rings)
+                    foreach (PointF p in ring)
+                    {
+                        if (p.X < x0) x0 = p.X;
+                        if (p.X > x1) x1 = p.X;
+                        if (p.Y < y0) y0 = p.Y;
+                        if (p.Y > y1) y1 = p.Y;
+                    }
+                Bounds = RectangleF.FromLTRB(x0, y0, x1, y1);
+            }
             internal void Release() { if (ink != null) ink.Dispose(); }
         }
 

@@ -133,6 +133,94 @@ namespace EnglishDictationTool
             }
             Pump(200); GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
             Memory("video-closed");
+            VerifyVideoScaling();
+            LargeVideo(path);
+        }
+
+        // Use distinct bands so an ignored crop, a vertical flip, a stale frame
+        // or a B/R swap cannot pass as a successfully decoded background.
+        private static void VerifyVideoScaling()
+        {
+            const System.Drawing.Imaging.PixelFormat format = System.Drawing.Imaging.PixelFormat.Format32bppPArgb;
+            using (var source = new Bitmap(6, 6, format))
+            using (var output = new Bitmap(13, 11, format))
+            {
+                using (var g = Graphics.FromImage(source))
+                {
+                    g.Clear(Color.Red);
+                    g.FillRectangle(Brushes.Lime, 0, 2, 6, 2);
+                    g.FillRectangle(Brushes.Blue, 0, 4, 6, 2);
+                }
+                Action<Rectangle> scale = delegate(Rectangle target)
+                {
+                    System.Threading.Tasks.Task.Run(delegate
+                    {
+                        VideoBackground.ScaleFrame(source, output, target);
+                    }).Wait();
+                };
+                scale(new Rectangle(0, -11, 13, 33));
+                Check(output.GetPixel(6, 5).ToArgb() == Color.Lime.ToArgb()
+                    && output.GetPixel(0, 1).G > 160 && output.GetPixel(12, 9).G > 160,
+                    "cover crops the middle band on an odd-sized canvas");
+                scale(new Rectangle(0, 0, 13, 11));
+                Check(output.GetPixel(2, 0).ToArgb() == Color.Red.ToArgb()
+                    && output.GetPixel(10, 10).ToArgb() == Color.Blue.ToArgb(),
+                    "stretch retains orientation and colour order");
+                using (var g = Graphics.FromImage(source)) g.Clear(Color.FromArgb(128, 255, 0, 0));
+                scale(new Rectangle(-5, 0, 23, 11));
+                var color = output.GetPixel(6, 5);
+                Check(color.A == 128 && color.R >= 254 && color.G == 0 && color.B == 0,
+                    "reusing a video buffer preserves premultiplied alpha and replaces the old pixels");
+            }
+        }
+
+        private static void LargeVideo(string path)
+        {
+            using (var form = new Form { ClientSize = new Size(1600, 810) })
+            using (var canvas = new StyledCanvas { Dock = DockStyle.Fill })
+            {
+                form.Controls.Add(canvas);
+                canvas.SetAppearance(new AppearanceStore(root), "free");
+                ShowOffscreen(form);
+                VideoBackground.TestForeground = delegate { return form; };
+                var style = new BackgroundAppearance { fit = "cover", shade = 35 };
+                try
+                {
+                    using (var video = new VideoBackground(canvas, path, style, 10))
+                    {
+                        Pump(1200);
+                        Check(video.Fills(canvas.ClientSize) && video.Frames > 1 && video.Error == null,
+                            "a large video prompt receives a full-sized frame");
+                        using (var image = new Bitmap(canvas.Width, canvas.Height))
+                        using (var g = Graphics.FromImage(image))
+                        {
+                            var before = g.CompositingMode;
+                            video.Draw(g, canvas.ClientRectangle);
+                            Check(g.CompositingMode == before && image.GetPixel(400, 270).A == 255,
+                                "frame blit preserves text rendering state and opacity");
+                        }
+                        int frozen = video.Frames;
+                        canvas.ShowMastery("consequently", false);
+                        PaintCanvas(canvas);
+                        Pump(125);
+                        Check(video.Frames == frozen, "covered video avoids redundant frame readbacks");
+                        canvas.DismissMastery();
+                        Pump(360);
+                        Check(video.Frames > frozen, "video resumes after input cancellation");
+                        form.ClientSize = new Size(780, 380);
+                        Pump(450);
+                        Check(video.Error == null && !video.Fills(canvas.ClientSize) && video.Frames > frozen,
+                            "small video prompts return to bounded decoding");
+                        form.ClientSize = new Size(1613, 811);
+                        Pump(730);
+                        Check(video.Error == null && video.Fills(canvas.ClientSize),
+                            "resizing back to a large odd-sized prompt reuses the video path");
+                    }
+                    form.Hide();
+                    Pump(140);
+                }
+                finally { VideoBackground.TestForeground = null; }
+            }
         }
         private static int Sample(VideoBackground video)
         {

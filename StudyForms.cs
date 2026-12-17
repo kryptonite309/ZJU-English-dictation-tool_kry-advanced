@@ -385,6 +385,7 @@ namespace EnglishDictationTool
                 Padding = new Padding(14), Margin = new Padding(0, 0, 0, 10) };
             display = new StyledCanvas { Dock = DockStyle.Fill,
                 BackColor = Theme.Background, ForeColor = Theme.Text };
+            display.PrepareMastery(store.Settings.reduceMotion, delegate { return shown; });
             displayCard.Controls.Add(display);
             layout.Controls.Add(displayCard, 0, 1);
             answer = new TextBox { Dock = DockStyle.Fill, Font = Theme.LogFont,
@@ -1119,10 +1120,13 @@ namespace EnglishDictationTool
             if (feedback != null || isPaused || summaryView != null) return;
             if (previewReviewIndex >= 0 || quizReviewIndex >= 0) return;
             pronouncer.Stop();
-            WordEntry mastered = store.MasterCurrent(DateTime.Now);
+            WordEntry mastered = display.ChangeWithMastery(shown, store.Settings.reduceMotion, delegate
+            {
+                var word = store.MasterCurrent(DateTime.Now);
+                if (word != null) ShowStep();
+                return word;
+            });
             if (mastered == null) return;
-            ShowStep();
-            display.ShowMastery(GameEngine.CleanEnglish(mastered), store.Settings.reduceMotion);
             progress.ShowMastered(appearance.MasteryDetail(mastered), ledger.Snapshot(DateTime.Now),
                 store.Settings.reduceMotion);
         }
@@ -1132,17 +1136,18 @@ namespace EnglishDictationTool
             if (previewReviewIndex >= 0 || quizReviewIndex >= 0) return;
             pronouncer.Stop();
             StudyTask live = feedback == null ? stagedTask : null;
-            bool restore = store.UndoIsMastery;
-            int from = display.ReversalTime;
-            WordEntry word = store.Undo();
-            if (word == null) return;
-            progress.ResetFeedback(ledger.Snapshot(DateTime.Now));
-            if (live != null && StudyStore.SamePendingTask(live, store.CurrentTask()))
-                stagedTask = store.CurrentTask();
-            feedback = null;
-            ShowStep();
-            Append("已撤销：" + GameEngine.CleanEnglish(word) + "；当前题不变，下题重做该词。", Theme.Text);
-            if (restore) display.ShowMastery(GameEngine.CleanEnglish(word), store.Settings.reduceMotion, from);
+            display.ChangeWithMastery(store.MasteryToUndo, store.Settings.reduceMotion, delegate
+            {
+                WordEntry word = store.Undo();
+                if (word == null) return null;
+                progress.ResetFeedback(ledger.Snapshot(DateTime.Now));
+                if (live != null && StudyStore.SamePendingTask(live, store.CurrentTask()))
+                    stagedTask = store.CurrentTask();
+                feedback = null;
+                ShowStep();
+                Append("已撤销：" + GameEngine.CleanEnglish(word) + "；当前题不变，下题重做该词。", Theme.Text);
+                return word;
+            }, display.ReversalTime);
         }
 
         private void ShowFeedback()

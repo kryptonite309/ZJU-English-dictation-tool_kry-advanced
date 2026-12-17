@@ -435,6 +435,10 @@ namespace EnglishDictationTool
         private readonly Timer transition = new Timer { Interval = 15 };
         private const int Duration = 112;
         private MasteryBurst mastery;
+        private MasteryRenderer renderer;
+        private Func<WordEntry> wordForMastery;
+        private bool warmMastery, accelerated, changingWord, printing;
+        private int fallbackOrigin, opaqueAt = -1;
         private Form masteryOwner;
         private bool pendingMotion, dirty = true, resetScroll;
         private float margin, inset, textWidth, topicHeight, measuredDpi;
@@ -444,13 +448,27 @@ namespace EnglishDictationTool
         private bool? answerResult;
         private static readonly AppearanceSettings Original = AppearanceSettings.Defaults();
         internal int LayoutPasses { get; private set; }
-        internal bool Moving { get { return pendingMotion || transition.Enabled; } }
+        internal bool Moving { get { return accelerated || pendingMotion || transition.Enabled; } }
+        internal bool WallpaperCovered
+        {
+            get
+            {
+                if (mastery == null) return false;
+                int ms = EffectTime;
+                return mastery.Opaque(ms) && mastery.Opaque(ms + 105);
+            }
+        }
+        private int EffectTime
+        {
+            get { return accelerated ? mastery.Displayed : fallbackOrigin + (int)motion.ElapsedMilliseconds; }
+        }
         private readonly List<Block> blocks = new List<Block>();
         private readonly Dictionary<string, Font> fonts = new Dictionary<string, Font>();
         private AppearanceStore appearance;
         private string backgroundKey;
         private Image backgroundImage;
         private VideoBackground video;
+        private Bitmap wallpaper;
         private int contentHeight;
         private bool scrollToBottomRequested;
 
@@ -464,9 +482,21 @@ namespace EnglishDictationTool
             typed.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces;
             transition.Tick += delegate
             {
-                if (!Visible || (mastery != null && mastery.Still)
-                    || motion.ElapsedMilliseconds >= (mastery == null ? Duration : mastery.Duration))
+                if (!Visible || (mastery == null ? motion.ElapsedMilliseconds >= Duration
+                    : mastery.Still || EffectTime >= mastery.Duration))
                     StopMotion();
+                else if (mastery != null && renderer != null)
+                {
+                    // The first key may arrive while the driver is still opening.
+                    // Hand off at the current instant without restarting the cut.
+                    mastery.Displayed = EffectTime;
+                    if (renderer.Play(mastery))
+                    {
+                        transition.Stop();
+                        motion.Reset();
+                        accelerated = true;
+                    }
+                }
                 Invalidate();
             };
             MouseWheel += delegate { DismissMastery(); };
@@ -506,19 +536,101 @@ namespace EnglishDictationTool
         // Start the clock with the first paint, after the synchronous save.
         public void EnterQuestion(bool reduceMotion)
         {
+            if (changingWord) return;
             StopMotion();
             pendingMotion = !reduceMotion && Visible && IsHandleCreated && !string.IsNullOrEmpty(topic);
             Invalidate();
         }
 
-        // A successful mastery takes the place of the normal 112 ms entrance.
-        // Reuse the existing timer, and start it only once the new prompt is on screen.
+        // Only real practice windows opt in. The settings samples, minimized
+        // windows and reduced-motion sessions need no graphics device.
+        internal void PrepareMastery(bool reduceMotion, Func<WordEntry> getWord = null)
+        {
+            wordForMastery = getWord;
+            warmMastery = !reduceMotion;
+            ResizeRenderer();
+        }
+
+        private void ResizeRenderer()
+        {
+            Size target = Size.Empty;
+            if (warmMastery && IsHandleCreated && Visible && !IsDisposed && !Disposing
+                && ClientSize.Width >= 60 && ClientSize.Height >= 32)
+            {
+                Form owner = FindForm();
+                if (owner != null && owner.WindowState != FormWindowState.Minimized)
+                    target = ClientSize;
+            }
+            if (target.IsEmpty && accelerated) DismissMastery();
+            if (renderer == null && !target.IsEmpty)
+                renderer = new MasteryRenderer(Handle, AnimationFinished);
+            if (renderer != null)
+            {
+                renderer.Resize(target);
+                if (!target.IsEmpty) PrimeWord();
+            }
+        }
+
+        private void PrimeWord()
+        {
+            if (renderer == null || wordForMastery == null || !warmMastery) return;
+            var word = wordForMastery();
+            renderer.Prepare(word == null ? null : GameEngine.CleanEnglish(word));
+        }
+
+        private void AnimationFinished(MasteryBurst effect, bool success)
+        {
+            try
+            {
+                BeginInvoke(new Action(delegate
+                {
+                    if (!accelerated || mastery != effect || IsDisposed) return;
+                    if (success) StopMotion();
+                    else
+                    {
+                        // The device was lost. Keep the study session and its input
+                        // alive, and let the normal software path finish the effect.
+                        fallbackOrigin = effect.Displayed;
+                        accelerated = false;
+                        pendingMotion = true;
+                        Invalidate();
+                    }
+                }));
+            }
+            catch (InvalidOperationException) { } // Handle destroyed while completing.
+        }
+
+        // Kick off graphics before synchronous, journalled saves. A stale or
+        // rejected command is cancelled. No gameplay result depends on a frame.
+        internal WordEntry ChangeWithMastery(WordEntry candidate, bool reduced,
+            Func<WordEntry> change, int restoreAt = -1)
+        {
+            if (candidate == null) return change();
+            string word = GameEngine.CleanEnglish(candidate);
+            ShowMastery(word, reduced, restoreAt);
+            WordEntry result = null;
+            changingWord = true;
+            try
+            {
+                result = change();
+                return result;
+            }
+            finally
+            {
+                changingWord = false;
+                if (result == null) DismissMastery();
+                else if (word != GameEngine.CleanEnglish(result))
+                    ShowMastery(GameEngine.CleanEnglish(result), reduced, restoreAt);
+            }
+        }
+
+        // Rewind from the most recently submitted frame, even during a save.
         internal int ReversalTime
         {
             get
             {
-                if (mastery == null || mastery.Restoring || !motion.IsRunning) return MasteryBurst.End;
-                return (int)Math.Min(MasteryBurst.End, motion.ElapsedMilliseconds);
+                if (mastery == null || mastery.Restoring) return MasteryBurst.End;
+                return Math.Min(MasteryBurst.End, EffectTime);
             }
         }
 
@@ -532,8 +644,9 @@ namespace EnglishDictationTool
             owner.VisibleChanged += MasteryOwnerChanged;
             owner.Resize += MasteryOwnerChanged;
             mastery = new MasteryBurst(word, reduceMotion, restoreAt);
-            pendingMotion = true;
-            Invalidate();
+            accelerated = renderer != null && renderer.Play(mastery);
+            pendingMotion = !accelerated;
+            if (pendingMotion) Invalidate();
         }
 
         private void MasteryOwnerChanged(object sender, EventArgs args)
@@ -545,8 +658,9 @@ namespace EnglishDictationTool
         public void DismissMastery()
         {
             if (mastery == null) return;
+            bool redraw = !accelerated;
             StopMotion();
-            Invalidate();
+            if (redraw) Invalidate();
         }
 
         private void StopMotion()
@@ -554,7 +668,11 @@ namespace EnglishDictationTool
             pendingMotion = false;
             transition.Stop();
             motion.Reset();
+            fallbackOrigin = 0;
+            opaqueAt = -1;
             if (mastery == null) return;
+            if (accelerated) renderer.Cancel(mastery);
+            accelerated = false;
             masteryOwner.VisibleChanged -= MasteryOwnerChanged;
             masteryOwner.Resize -= MasteryOwnerChanged;
             masteryOwner = null;
@@ -565,13 +683,15 @@ namespace EnglishDictationTool
         protected override void OnHandleDestroyed(EventArgs e)
         {
             StopMotion();
+            if (renderer != null) { renderer.Dispose(); renderer = null; }
             base.OnHandleDestroyed(e);
         }
 
         protected override void OnVisibleChanged(EventArgs e)
         {
             base.OnVisibleChanged(e);
-            if (!Visible && transition != null) StopMotion();
+            if (!Visible && transition != null) { StopMotion(); ForgetWallpaper(); }
+            ResizeRenderer();
         }
 
         public void AddExample(WordEntry word)
@@ -590,6 +710,7 @@ namespace EnglishDictationTool
             if (video != null) { video.Dispose(); video = null; }
             appearance = store;
             backgroundKey = key;
+            ForgetWallpaper();
             foreach (Font font in fonts.Values) font.Dispose();
             fonts.Clear();
             if (backgroundImage != null) { backgroundImage.Dispose(); backgroundImage = null; }
@@ -610,7 +731,7 @@ namespace EnglishDictationTool
 
         public void ClearContent()
         {
-            StopMotion();
+            if (!changingWord) StopMotion();
             blocks.Clear();
             runs.Clear();
             topic = position = null;
@@ -647,14 +768,32 @@ namespace EnglishDictationTool
         {
             base.OnHandleCreated(e);
             RequestLayout();
+            ResizeRenderer();
         }
 
-        protected override void OnResize(EventArgs e) { base.OnResize(e); RequestLayout(); }
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            RequestLayout();
+            ResizeRenderer();
+        }
+
+        // WM_PRINT / WM_PRINTCLIENT do not include DirectComposition visuals.
+        // Reconstruct the exact frame only for a print or DrawToBitmap request.
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg != 0x317 && m.Msg != 0x318) { base.WndProc(ref m); return; }
+            bool prior = printing;
+            printing = true;
+            try { base.WndProc(ref m); }
+            finally { printing = prior; }
+        }
 
         // Consecutive Clear/Add calls are a single frame, even when the form is
         // temporarily hidden. Never scroll to a half-built page.
         internal void PaletteChanged()
         {
+            ForgetWallpaper();
             RequestLayout();
         }
 
@@ -721,6 +860,20 @@ namespace EnglishDictationTool
 
         protected override void OnPaintBackground(PaintEventArgs e)
         {
+            opaqueAt = -1;
+            if (mastery != null && !accelerated && ClientSize.Width >= 60 && ClientSize.Height >= 32)
+            {
+                int ms = EffectTime;
+                // Use the same instant in OnPaint: the veil can start to fade
+                // while painting a slow wallpaper on a software-only machine.
+                if (mastery.Opaque(ms)) { opaqueAt = ms; return; }
+            }
+            if (video != null && video.Fills(ClientSize)) { video.Draw(e.Graphics, ClientRectangle); return; }
+            if (wallpaper != null && wallpaper.Size == ClientSize)
+            {
+                VideoBackground.Blit(e.Graphics, wallpaper, Point.Empty);
+                return;
+            }
             BackgroundAppearance background = null;
             if (appearance != null && backgroundKey != null)
                 appearance.Settings.backgrounds.TryGetValue(backgroundKey, out background);
@@ -729,7 +882,36 @@ namespace EnglishDictationTool
             using (Brush fill = new SolidBrush(fallback ? Theme.Background : Color.FromArgb(background.color)))
                 e.Graphics.FillRectangle(fill, ClientRectangle);
             if (video != null) { video.Draw(e.Graphics, ClientRectangle); return; }
-            if (backgroundImage == null) return;
+            if (backgroundImage == null || background == null || ClientSize.Width < 1 || ClientSize.Height < 1) return;
+            if ((long)ClientSize.Width * ClientSize.Height <= 4096 * 2160)
+            {
+                ForgetWallpaper();
+                try
+                {
+                    wallpaper = new Bitmap(ClientSize.Width, ClientSize.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+                    using (var g = Graphics.FromImage(wallpaper))
+                    {
+                        g.Clear(fallback ? Theme.Background : Color.FromArgb(background.color));
+                        PaintWallpaper(g, background);
+                    }
+                }
+                catch (OutOfMemoryException) { ForgetWallpaper(); }
+                if (wallpaper != null)
+                {
+                    VideoBackground.Blit(e.Graphics, wallpaper, Point.Empty);
+                    return;
+                }
+            }
+            PaintWallpaper(e.Graphics, background);
+        }
+
+        private void ForgetWallpaper()
+        {
+            if (wallpaper != null) { wallpaper.Dispose(); wallpaper = null; }
+        }
+
+        private void PaintWallpaper(Graphics graphics, BackgroundAppearance background)
+        {
             Rectangle target = ClientRectangle;
             if (background.fit == "center")
             {
@@ -746,9 +928,12 @@ namespace EnglishDictationTool
                 int height = (int)Math.Ceiling(backgroundImage.Height * scale);
                 target = new Rectangle((Width - width) / 2, (Height - height) / 2, width, height);
             }
-            e.Graphics.DrawImage(backgroundImage, target);
+            var saved = graphics.Save();
+            graphics.InterpolationMode = InterpolationMode.HighQualityBilinear;
+            graphics.DrawImage(backgroundImage, target);
             using (Brush shade = new SolidBrush(Color.FromArgb(background.shade * 255 / 100, 0, 0, 0)))
-                e.Graphics.FillRectangle(shade, ClientRectangle);
+                graphics.FillRectangle(shade, ClientRectangle);
+            graphics.Restore(saved);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -761,6 +946,7 @@ namespace EnglishDictationTool
                 using (var veil = new SolidBrush(Color.FromArgb(98, 0, 0, 0)))
                     g.FillRectangle(veil, ClientRectangle);
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            if (dirty) PrimeWord();
             EnsureLayout(g);
             if (pendingMotion)
             {
@@ -771,6 +957,12 @@ namespace EnglishDictationTool
                     motion.Restart();
                     transition.Start();
                 }
+            }
+            if (opaqueAt >= 0 && mastery != null && !accelerated)
+            {
+                mastery.Draw(g, ClientSize, opaqueAt);
+                opaqueAt = -1;
+                return;
             }
             float offset = AutoScrollPosition.Y;
             if (!string.IsNullOrEmpty(topic)) DrawTopic(g, offset);
@@ -799,8 +991,8 @@ namespace EnglishDictationTool
                             new RectangleF(margin, y, textWidth + 2, r.Height + 2), regular);
                 }
             }
-            if (mastery != null)
-                mastery.Draw(g, ClientSize, (int)motion.ElapsedMilliseconds);
+            if (mastery != null && (!accelerated || printing))
+                mastery.Draw(g, ClientSize, EffectTime);
         }
 
         private bool LightBackground()
@@ -965,6 +1157,7 @@ namespace EnglishDictationTool
                 typed.Dispose();
                 topicFont.Dispose();
                 positionFont.Dispose();
+                ForgetWallpaper();
                 if (video != null) video.Dispose();
                 foreach (Font font in fonts.Values) font.Dispose();
                 if (backgroundImage != null) backgroundImage.Dispose();

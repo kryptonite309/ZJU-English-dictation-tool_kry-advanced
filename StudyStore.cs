@@ -761,6 +761,8 @@ namespace EnglishDictationTool
         public StudyList ActiveFor(string kind) { return state.lists.FirstOrDefault(x => x.kind == kind
             && x.status == "active"); }
         public bool HasAnyActive { get { return state.lists.Any(x => x.status == "active"); } }
+        internal WordEntry MasteryToUndo { get { return UndoIsMastery ? state.undo.Last().word : null; } }
+
         internal bool UndoIsMastery
         {
             get
@@ -1650,8 +1652,7 @@ namespace EnglishDictationTool
             StudyUndo undo = RecordUndo(word, "master:" + (question == null ? "preview" : question.mode));
             notebooks.Master(word);
             if (undo != null) undo.learningAfter = notebooks.LearningStamp(word);
-            foreach (StudyList other in state.lists)
-                foreach (StudyItem item in other.items.Where(x => x.word.Equals(word))) item.mastered = true;
+            foreach (StudyList other in state.lists) SetMastered(other, word, true);
             if (list.phase == "preview")
             {
                 list.previewStage = 0;
@@ -1660,6 +1661,7 @@ namespace EnglishDictationTool
             }
             else
             {
+                liveRows.Remove(question);
                 question.mastered = true;
                 question.answeredAt = now;
                 list.history.Add(CopyHistoryTask(question));
@@ -1668,8 +1670,21 @@ namespace EnglishDictationTool
                 list.taskCursor++;
                 CurrentTask();
             }
-            Save();
+            SaveMastery(list);
             return word;
+        }
+
+        // A mastery can affect the same word in multiple lists. Invalidate each
+        // matching row and list, retaining cached JSON only for untouched data.
+        private void SetMastered(StudyList list, WordEntry word, bool value)
+        {
+            foreach (StudyItem item in list.items)
+            {
+                if (!item.word.Equals(word)) continue;
+                item.mastered = value;
+                liveRows.Remove(item);
+                changedLists.Add(list);
+            }
         }
 
         public string ExpectedAnswer(StudyTask task)
@@ -1947,8 +1962,7 @@ namespace EnglishDictationTool
                     }
                     else if (frame.masteredBefore == null ||
                         !frame.masteredBefore.TryGetValue(other.id, out mastered)) continue;
-                    foreach (StudyItem match in other.items.Where(x => x.word.Equals(frame.word)))
-                        match.mastered = mastered;
+                    SetMastered(other, frame.word, mastered);
                 }
             }
             if (after.phase == "quiz" && target.phase == "preview")
@@ -2002,7 +2016,7 @@ namespace EnglishDictationTool
             state.lists[state.lists.IndexOf(after)] = target;
             state.activeListId = target.id;
             state.undo.RemoveAt(state.undo.Count - 1);
-            if (frame.mode.StartsWith("master:", StringComparison.Ordinal)) Save();
+            if (frame.mode.StartsWith("master:", StringComparison.Ordinal)) SaveMastery(target);
             else SaveList(target);
             return frame.word;
         }
@@ -2212,11 +2226,41 @@ namespace EnglishDictationTool
             QueueSave();
         }
 
+        private bool verifyAllExports;
+
+        private void SaveMastery(StudyList current)
+        {
+            // Keep the full export integrity check and the same atomic journal.
+            // Neither the word catalog nor unrelated lists changed.
+            verifyAllExports = true;
+            SaveList(current);
+        }
+
         internal void SaveList(StudyList changed)
         {
             if (changed == null) { Save(); return; }
             changedLists.Add(changed);
             QueueSave();
+        }
+
+        // Check even an externally replaced export with the same length and
+        // timestamp. Compare the decoded text in one shared buffer so checking
+        // years of history doesn't allocate a large string per archived list.
+        private static bool MatchesExport(string path, string expected, ref char[] scratch)
+        {
+            if (scratch == null) scratch = new char[8192];
+            using (var reader = new StreamReader(path, Encoding.UTF8, true, 8192))
+            {
+                int offset = 0, count;
+                while ((count = reader.Read(scratch, 0, scratch.Length)) != 0)
+                {
+                    if (count > expected.Length - offset) return false;
+                    for (int i = 0; i < count; i++)
+                        if (scratch[i] != expected[offset + i]) return false;
+                    offset += count;
+                }
+                return offset == expected.Length;
+            }
         }
 
         private void QueueSave()
@@ -2226,14 +2270,14 @@ namespace EnglishDictationTool
                 StudyState disk = state.ForDisk();
                 var json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
                 if (savedWords == null) savedWords = json.Serialize(disk.words);
-                // Concatenate references once, without a second document-sized
-                // UTF-16 buffer while the synchronous journal is being written.
+                // Reuse unchanged slices all the way to the journal writer.
                 var content = new List<string>(disk.lists.Count * 2 + 48) {
                     "{\"version\":", json.Serialize(disk.version), ",\"settings\":",
                     json.Serialize(disk.settings), ",\"words\":", savedWords, ",\"lists\":["
                 };
                 string folder = Path.Combine(root, "study_lists");
                 Directory.CreateDirectory(folder);
+                char[] scratch = null;
                 for (int i = 0; i < disk.lists.Count; i++)
                 {
                     StudyList list = disk.lists[i];
@@ -2246,21 +2290,22 @@ namespace EnglishDictationTool
                     content.Add(value);
                     // A full Save or the first save after loading verifies all
                     // exports. On ordinary questions only check the live lists.
-                    if (list.kind != "new" || (!changed && list.id != disk.activeListId)) continue;
+                    if (list.kind != "new" || (!verifyAllExports && !changed && list.id != disk.activeListId)) continue;
                     string path = Path.Combine(folder, list.id + ".json");
                     // A changed value must be published anyway. A cached equal
                     // value is no proof that the export on disk is still intact.
                     if ((previous != null && previous != value) || !File.Exists(path)
-                        || File.ReadAllText(path, Encoding.UTF8) != value)
+                        || !MatchesExport(path, value, ref scratch))
                         ProgressFiles.Stage(path, value);
                 }
                 changedLists.Clear();
+                verifyAllExports = false;
                 content.Add("],\"priorityWords\":"); content.Add(json.Serialize(disk.priorityWords));
                 content.Add(",\"undo\":"); AppendUndo(content, disk.undo, json);
                 content.Add(",\"undoV2\":"); AppendUndo(content, disk.undoV2, json);
                 content.Add(",\"activeListId\":"); content.Add(json.Serialize(disk.activeListId));
                 content.Add("}");
-                ProgressFiles.Stage(statePath, string.Concat(content.ToArray()));
+                ProgressFiles.StageParts(statePath, content);
             }, delegate { if (Changed != null) Changed(this, EventArgs.Empty); });
         }
 

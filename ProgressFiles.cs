@@ -191,6 +191,19 @@ namespace EnglishDictationTool
         // commit.json leaves the previous complete generation authoritative.
         internal static void Stage(string path, string json)
         {
+            StageSnapshot(path, new[] { json });
+        }
+
+        // Freeze the reference list on the caller's thread. Strings themselves
+        // are immutable. Do not build an extra document-sized UTF-16 string for
+        // every operation or expose a mutable store to a background writer.
+        internal static void StageParts(string path, IEnumerable<string> parts)
+        {
+            StageSnapshot(path, parts.ToArray());
+        }
+
+        private static void StageSnapshot(string path, string[] parts)
+        {
             string prefix = active.Root + Path.DirectorySeparatorChar;
             string full = Path.GetFullPath(path);
             if (!full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
@@ -208,10 +221,16 @@ namespace EnglishDictationTool
             // Only immutable strings and this file's distinct staging path leave
             // the UI thread. The commit marker and publication stay synchronous.
             bool parallel = Environment.ProcessorCount > 1;
-            if (parallel && json != null && json.Length >= 32768 && batch.Pending.Count <= 2)
+            int lengthHint = 0;
+            foreach (var part in parts)
+            {
+                if (part != null) lengthHint += Math.Min(part.Length, 32768 - lengthHint);
+                if (lengthHint >= 32768) break;
+            }
+            if (parallel && lengthHint >= 32768 && batch.Pending.Count <= 2)
             {
                 batch.Pending.Add(Task.Run(delegate { entry.previous = ExistingHash(full); }));
-                batch.Pending.Add(Task.Run(delegate { entry.hash = WriteStage(stage, json); }));
+                batch.Pending.Add(Task.Run(delegate { entry.hash = WriteStage(stage, parts, lengthHint); }));
             }
             else if (parallel && batch.Pending.Count < 4 && (batch.Writers.Count > 1
                 || name.StartsWith("study_lists\\", StringComparison.OrdinalIgnoreCase)))
@@ -221,13 +240,13 @@ namespace EnglishDictationTool
                 batch.Pending.Add(Task.Run(delegate
                 {
                     entry.previous = ExistingHash(full);
-                    entry.hash = WriteStage(stage, json);
+                    entry.hash = WriteStage(stage, parts, lengthHint);
                 }));
             }
             else
             {
                 entry.previous = ExistingHash(full);
-                entry.hash = WriteStage(stage, json);
+                entry.hash = WriteStage(stage, parts, lengthHint);
             }
         }
 
@@ -319,16 +338,16 @@ namespace EnglishDictationTool
                 WriteText(file, text);
         }
 
-        private static string WriteStage(string path, string text)
+        private static string WriteStage(string path, string[] parts, int lengthHint)
         {
             // Hash the bytes read back after Flush(true), not an in-memory
             // substitute. Keep exclusive ownership until verification finishes.
-            int size = text != null && text.Length >= 32768 ? 65536 : 8192;
+            int size = lengthHint >= 32768 ? 65536 : 8192;
             using (var file = new FileStream(path, FileMode.Create, FileAccess.ReadWrite,
                 FileShare.None, size, FileOptions.SequentialScan))
             using (SHA256 sha = new SHA256CryptoServiceProvider())
             {
-                WriteText(file, text);
+                WriteText(file, parts, lengthHint);
                 file.Position = 0;
                 return Convert.ToBase64String(sha.ComputeHash(file));
             }
@@ -336,10 +355,15 @@ namespace EnglishDictationTool
 
         private static void WriteText(FileStream file, string text)
         {
-            // Even a tiny marker used to allocate a large UTF-8 conversion buffer.
-            int size = Math.Min(16384, Math.Max(256, text == null ? 0 : text.Length));
+            WriteText(file, new[] { text }, text == null ? 0 : text.Length);
+        }
+
+        private static void WriteText(FileStream file, string[] parts, int lengthHint)
+        {
+            // One encoder for the entire document, even across a surrogate pair.
+            int size = Math.Min(16384, Math.Max(256, lengthHint));
             using (var writer = new StreamWriter(file, new UTF8Encoding(false), size, true))
-                writer.Write(text);
+                foreach (string part in parts) writer.Write(part);
             file.Flush(true);
         }
 

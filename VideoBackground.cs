@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using MediaPlayer = System.Windows.Media.MediaPlayer;
 using DrawingVisual = System.Windows.Media.DrawingVisual;
@@ -29,6 +30,9 @@ namespace EnglishDictationTool
         private readonly int priority;
         private MediaPlayer player;
         private Bitmap frame;
+        private Bitmap staging, spare;
+        private Task prepare;
+        private bool prepared, directOnly;
         private DrawingVisual visual;
         private RenderTargetBitmap rendered;
         private bool playing;
@@ -119,6 +123,7 @@ namespace EnglishDictationTool
             if (!run)
             {
                 if (playing && player != null) player.Pause();
+                if (playing) ReleaseStaging();
                 playing = false;
                 return;
             }
@@ -133,6 +138,32 @@ namespace EnglishDictationTool
             {
                 if (++openingTicks > 200) Fail("视频解码等待超时。");
                 return;
+            }
+
+            // Keep the media clock running, but do not read back pixels that
+            // are completely hidden behind the slash. Resume before the reveal.
+            var prompt = owner as StyledCanvas;
+            if (prompt != null && prompt.WallpaperCovered) return;
+            if (prepare != null)
+            {
+                if (!prepare.IsCompleted) return;
+                if (prepare.IsFaulted)
+                {
+                    // A large buffer may be unavailable on a low-memory device.
+                    // Fall back to the original bounded path for this video.
+                    directOnly = true;
+                    ReleaseStaging();
+                }
+                else
+                {
+                    prepare = null;
+                    Bitmap previous = frame;
+                    frame = spare;
+                    spare = previous;
+                    prepared = true;
+                    Frames++;
+                    owner.Invalidate();
+                }
             }
 
             // Decode a bounded frame.  The owner is double buffered and only its
@@ -154,24 +185,142 @@ namespace EnglishDictationTool
                 using (DrawingContext drawing = visual.RenderOpen())
                     drawing.DrawVideo(player, new System.Windows.Rect(0, 0, width, height));
                 rendered = new RenderTargetBitmap(width, height, 96d, 96d, PixelFormats.Pbgra32);
-                if (frame != null) frame.Dispose();
-                frame = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
             }
-            rendered.Render(visual);
-            BitmapData data = frame.LockBits(new Rectangle(0, 0, width, height),
-                ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
-            try
+            Size size = owner.ClientSize;
+            long pixels = (long)size.Width * size.Height;
+            bool offload = prompt != null && !directOnly && pixels >= 1000000 && pixels <= 4096 * 2160
+                && (style.fit == "cover" || style.fit == "stretch");
+            if (offload)
             {
-                rendered.CopyPixels(System.Windows.Int32Rect.Empty, data.Scan0,
-                    data.Stride * height, data.Stride);
+                EnsureBitmap(ref staging, width, height);
+                EnsureBitmap(ref spare, size.Width, size.Height);
+                CopyVideo(staging);
+                Bitmap source = staging, destination = spare;
+                Rectangle target = Fit(new Rectangle(Point.Empty, size), source.Size, style.fit);
+                int shade = style.shade;
+                // At most one frame in flight. Never touch the displayed bitmap
+                // on a worker, and never enqueue a backlog behind a slow resize.
+                prepare = Task.Run(delegate
+                {
+                    using (var g = Graphics.FromImage(source)) Shade(g, new Rectangle(Point.Empty, source.Size), shade);
+                    ScaleFrame(source, destination, target);
+                });
+                return;
             }
-            finally { frame.UnlockBits(data); }
+
+            if (staging != null || spare != null) ReleaseStaging();
+            prepared = false;
+            EnsureBitmap(ref frame, width, height);
+            CopyVideo(frame);
             Frames++;
             owner.Invalidate();
         }
 
+        // IWICImagingFactory and IWICBitmapScaler (wincodec.h). Scale only
+        // the visible crop into our reusable buffer. WPF TransformedBitmap
+        // held each large temporary frame for finalization, which could trigger
+        // blocking full collections in the middle of a cut.
+        [DllImport("ole32.dll", ExactSpelling = true)]
+        private static extern int CoInitializeEx(IntPtr reserved, int flags);
+        [DllImport("ole32.dll", ExactSpelling = true)]
+        private static extern void CoUninitialize();
+        [DllImport("ole32.dll", ExactSpelling = true)]
+        private static extern int CoCreateInstance(ref Guid cls, IntPtr outer, int flags, ref Guid iid, out IntPtr result);
+
+        private delegate int FromMemory(IntPtr self, int width, int height, ref Guid format, int stride,
+            int bytes, IntPtr pixels, out IntPtr result);
+        private delegate int InitializeScaler(IntPtr self, IntPtr image, int width, int height, int interpolation);
+        private delegate int CopyCrop(IntPtr self, ref Rectangle rectangle, int stride, int bytes, IntPtr pixels);
+
+        internal static void ScaleFrame(Bitmap source, Bitmap destination, Rectangle target)
+        {
+            Size size = source.Size, output = destination.Size;
+            var crop = new Rectangle(-target.X, -target.Y, output.Width, output.Height);
+            if (crop.X < 0 || crop.Y < 0 || crop.Right > target.Width || crop.Bottom > target.Height)
+                throw new ArgumentOutOfRangeException("target");
+            var cls = new Guid("cacaf262-9370-4615-a13b-9f5539da4c0a");
+            var iid = new Guid("ec5ec8a9-c395-4314-9c77-54d7a935ff70");
+            var pbgra = new Guid("6fddc324-4e03-4bfe-b185-3d77768dc910");
+            IntPtr factory = IntPtr.Zero, bitmap = IntPtr.Zero, scaler = IntPtr.Zero;
+            BitmapData input = null, data = null;
+            // This method runs only on the MTA worker. Release WIC before
+            // returning its source and destination to the video buffers.
+            CompositionSurface.Check(CoInitializeEx(IntPtr.Zero, 0));
+            try
+            {
+                CompositionSurface.Check(CoCreateInstance(ref cls, IntPtr.Zero, 1, ref iid, out factory));
+                input = source.LockBits(new Rectangle(Point.Empty, size),
+                    ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+                data = destination.LockBits(new Rectangle(Point.Empty, output),
+                    ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+                if (input.Stride <= 0 || data.Stride <= 0) throw new NotSupportedException("Bitmap stride");
+                CompositionSurface.Check(CompositionSurface.Bind<FromMemory>(factory, 20)(factory,
+                    size.Width, size.Height, ref pbgra, input.Stride, checked(input.Stride * size.Height),
+                    input.Scan0, out bitmap));
+                CompositionSurface.Check(CompositionSurface.Bind<CompositionSurface.Create>(factory, 11)(factory, out scaler));
+                CompositionSurface.Check(CompositionSurface.Bind<InitializeScaler>(scaler, 8)(
+                    scaler, bitmap, target.Width, target.Height, 1)); // WICBitmapInterpolationModeLinear
+                CompositionSurface.Check(CompositionSurface.Bind<CopyCrop>(scaler, 7)(
+                    scaler, ref crop, data.Stride, checked(data.Stride * output.Height), data.Scan0));
+            }
+            finally
+            {
+                CompositionSurface.Release(ref scaler);
+                CompositionSurface.Release(ref bitmap);
+                CompositionSurface.Release(ref factory);
+                CoUninitialize();
+                if (data != null) destination.UnlockBits(data);
+                if (input != null) source.UnlockBits(input);
+            }
+        }
+
+        private static void EnsureBitmap(ref Bitmap image, int width, int height)
+        {
+            if (image != null && image.Width == width && image.Height == height) return;
+            var replacement = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
+            if (image != null) image.Dispose();
+            image = replacement;
+        }
+
+        private void CopyVideo(Bitmap destination)
+        {
+            rendered.Render(visual);
+            BitmapData data = destination.LockBits(new Rectangle(Point.Empty, destination.Size),
+                ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+            try
+            {
+                rendered.CopyPixels(System.Windows.Int32Rect.Empty, data.Scan0,
+                    data.Stride * destination.Height, data.Stride);
+            }
+            finally { destination.UnlockBits(data); }
+        }
+
+        private void ReleaseStaging()
+        {
+            var task = prepare;
+            Bitmap source = staging, destination = spare;
+            prepare = null;
+            staging = spare = null;
+            Action release = delegate
+            {
+                if (task != null && task.IsFaulted) System.Diagnostics.Trace.WriteLine(task.Exception.GetType().Name);
+                if (source != null) source.Dispose();
+                if (destination != null) destination.Dispose();
+            };
+            if (task == null || task.IsCompleted) release();
+            else task.ContinueWith(delegate { release(); }, TaskScheduler.Default);
+        }
+
+        private static void Shade(Graphics g, Rectangle bounds, int value)
+        {
+            if (value <= 0) return;
+            using (var shade = new SolidBrush(Color.FromArgb(value * 255 / 100, 0, 0, 0)))
+                g.FillRectangle(shade, bounds);
+        }
+
         private void ReleasePlayer()
         {
+            ReleaseStaging();
             MediaPlayer old = player;
             player = null;
             playing = opened = false;
@@ -189,16 +338,38 @@ namespace EnglishDictationTool
             owner.Invalidate();
         }
 
+        internal bool Fills(Size size)
+        {
+            return prepared && frame != null && frame.Size == size;
+        }
+
+        // Prepared images already contain an opaque, shaded background. Avoid
+        // blending every pixel with a second full-window fill on every paint.
+        internal static void Blit(Graphics graphics, Bitmap image, Point origin)
+        {
+            var saved = graphics.Save();
+            try
+            {
+                graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.SystemDefault;
+                graphics.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+                graphics.DrawImageUnscaled(image, origin);
+            }
+            finally { graphics.Restore(saved); }
+        }
+
         public void Draw(Graphics graphics, Rectangle bounds)
         {
             if (frame != null)
             {
-                Rectangle target = Fit(bounds, frame.Size, style.fit);
-                graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
-                graphics.DrawImage(frame, target);
-                using (Brush shade = new SolidBrush(Color.FromArgb(
-                    style.shade * 255 / 100, 0, 0, 0)))
-                    graphics.FillRectangle(shade, bounds);
+                if (Fills(bounds.Size))
+                    Blit(graphics, frame, bounds.Location);
+                else
+                {
+                    Rectangle target = Fit(bounds, frame.Size, style.fit);
+                    graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
+                    graphics.DrawImage(frame, target);
+                    if (!prepared) Shade(graphics, bounds, style.shade);
+                }
             }
             if (failed)
                 TextRenderer.DrawText(graphics, error, SystemFonts.MessageBoxFont,

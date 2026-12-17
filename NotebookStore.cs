@@ -931,7 +931,7 @@ namespace EnglishDictationTool
                     state.reviewCorrectTarget, state.masteryShortcut, state.problemFairRound,
                     state.recent, state.favoriteFolders, state.defaultFavoriteFolderId });
                 recordParts[0] = header.Substring(0, header.Length - 1) + ",\"records\":[";
-                ProgressFiles.Stage(statePath, string.Concat(recordParts));
+                ProgressFiles.StageParts(statePath, recordParts);
 
                 // Only rebuild the projection when membership or wording changes.
                 // Check the real export even if its length and timestamp survived

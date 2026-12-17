@@ -311,6 +311,11 @@ namespace EnglishDictationTool
 
         // A skip leaves notebook membership unchanged. An answer adds an attempt.
         // Check the existing undo frame so a restored session needs no extra state.
+        internal WordEntry MasteryToUndo(NotebookStore notebooks)
+        {
+            return UndoIsMastery(notebooks) ? state.undo.Last().word : null;
+        }
+
         internal bool UndoIsMastery(NotebookStore notebooks)
         {
             var top = state.undo.LastOrDefault();
@@ -576,10 +581,10 @@ namespace EnglishDictationTool
             return string.Concat(data.ToString(), ",", deckJson, "}");
         }
 
-        private string SerializeProgress()
+        private IEnumerable<string> SerializeProgress()
         {
             var json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
-            if (Current == null) return json.Serialize(state);
+            if (Current == null) return new[] { json.Serialize(state) };
 
             // Each commit still writes a complete v2 document. Older sessions
             // never change, and accepted attempts only change on undo.
@@ -628,14 +633,14 @@ namespace EnglishDictationTool
                 output.Add(heldJson);
             }
             output.Add("}");
-            return string.Concat(output.ToArray());
+            return output;
         }
 
         private void Save()
         {
             ProgressFiles.Save(Path.GetDirectoryName(path), this, delegate
             {
-                ProgressFiles.Stage(path, SerializeProgress());
+                ProgressFiles.StageParts(path, SerializeProgress());
             }, null);
         }
     }

@@ -163,6 +163,7 @@ namespace EnglishDictationTool
             }
             CutGeometry();
             MasteryOnCanvas();
+            MasteryUnderLoad();
             FreeMastery();
             FavoriteMasteryUndo();
         }
@@ -260,6 +261,87 @@ namespace EnglishDictationTool
                 form.Hide();
                 Check(!canvas.Moving && Field<MasteryBurst>(canvas, "mastery") == null,
                     "hiding the owner clears pending mastery");
+            }
+        }
+
+        private static void MasteryUnderLoad()
+        {
+            using (var form = new Form { ClientSize = new Size(1050, 400) })
+            using (var canvas = new StyledCanvas { Dock = DockStyle.Fill })
+            {
+                var candidate = new WordEntry { english = "consequently" };
+                canvas.SetAppearance(new AppearanceStore(root), "free");
+                canvas.PrepareMastery(false, delegate { return candidate; });
+                form.Controls.Add(canvas);
+                ShowOffscreen(form);
+                canvas.Topic("看释义拼写", "2 / 3");
+                canvas.Add("下一题", "meaning");
+                var renderer = Field<MasteryRenderer>(canvas, "renderer");
+                var deadline = System.Diagnostics.Stopwatch.StartNew();
+                while (renderer != null && !Field<bool>(renderer, "ready") && !Field<bool>(renderer, "closed")
+                    && deadline.ElapsedMilliseconds < 2500) Pump(20);
+
+                bool progressed = false;
+                canvas.ChangeWithMastery(candidate, false, delegate
+                {
+                    canvas.ClearContent();
+                    canvas.Topic("下一题", "3 / 3");
+                    canvas.EnterQuestion(false);
+                    if (Field<bool>(canvas, "accelerated"))
+                    {
+                        var effect = Field<MasteryBurst>(canvas, "mastery");
+                        // Do not pump the UI here. A synchronous save must not
+                        // interrupt presentation, even on a slow display.
+                        progressed = System.Threading.SpinWait.SpinUntil(delegate { return effect.Displayed > 0; }, 900);
+                    }
+                    return candidate;
+                });
+                PaintCanvas(canvas);
+                var timer = Field<Timer>(canvas, "transition");
+                Check(canvas.Moving && (Field<bool>(canvas, "accelerated") ? progressed && !timer.Enabled : timer.Enabled),
+                    "graphics can progress during a synchronous save, with a working software fallback");
+                Pump(110);
+                Check(canvas.ReversalTime > 0 && canvas.ReversalTime < MasteryBurst.End,
+                    "undo reads the current presentation position");
+                canvas.ShowMastery("consequently", false, canvas.ReversalTime);
+                canvas.ShowMastery("therapy", false);
+                form.ClientSize = new Size(935, 375);
+                Pump(135);
+                var latest = Field<MasteryBurst>(canvas, "mastery");
+                Check(latest != null && latest.Word == "therapy" && canvas.Moving,
+                    "rapid cut, reverse, replacement and resize keep only the new effect");
+                canvas.DismissMastery();
+                Pump(40);
+                Check(!canvas.Moving && Field<MasteryBurst>(canvas, "mastery") == null,
+                    "cancel abandons the pending frame immediately");
+                canvas.ChangeWithMastery(candidate, false, delegate { return null; });
+                Check(!canvas.Moving, "a rejected command cannot leave a confirmation on screen");
+                bool failed = false;
+                try
+                {
+                    canvas.ChangeWithMastery(candidate, false, delegate { throw new IOException("test"); });
+                }
+                catch (IOException) { failed = true; }
+                Check(failed && !canvas.Moving, "a failed save cancels the effect without swallowing the error");
+                canvas.ShowMastery("consequently", false);
+                canvas.PrepareMastery(true);
+                canvas.ShowMastery("consequently", true);
+                PaintCanvas(canvas);
+                Check(!Field<bool>(canvas, "accelerated") && timer.Interval >= 500,
+                    "reduced motion does not run the hardware loop");
+                form.Hide();
+                Check(!canvas.Moving, "hiding the window stops both presentation paths");
+            }
+
+            using (var image = new Bitmap(1212, 418))
+            using (var undo = new MasteryBurst("consequently", false, MasteryBurst.End))
+            {
+                using (var g = Graphics.FromImage(image)) undo.Draw(g, image.Size, 0);
+                int lit = 0;
+                for (int y = 0; y < image.Height; y += 4)
+                    for (int x = 0; x < image.Width; x += 4)
+                        if (image.GetPixel(x, y).A > 50) lit++;
+                Check(lit > 60, "late undo starts with visible shards on the first frame");
             }
         }
 

@@ -202,7 +202,7 @@ namespace EnglishDictationTool
                 {
                     ProgressFiles.Save(dir, new object(), delegate
                     {
-                        ProgressFiles.Stage(a, x);
+                        ProgressFiles.StageParts(a, new[] { x.Substring(0, 128), x.Substring(128) });
                         ProgressFiles.Stage(b, y);
                         throw new InvalidDataException("late serializer failure");
                     }, null);
@@ -222,9 +222,13 @@ namespace EnglishDictationTool
                 {
                     ProgressFiles.Save(dir, new object(), delegate
                     {
-                        ProgressFiles.Stage(a, x);
+                        // Split a surrogate pair, then mutate the caller's array.
+                        // The writer must have its own snapshot and a single UTF-8 encoder.
+                        var parts = new[] { x.Substring(0, x.Length - 2), null, "", x.Substring(x.Length - 2) };
+                        ProgressFiles.StageParts(a, parts);
+                        parts[3] = "stale";
                         ProgressFiles.Stage(b, y);
-                        ProgressFiles.Stage(c, "{}");
+                        ProgressFiles.StageParts(c, new List<string> { "{", "}" });
                     }, delegate { notified = true; });
                 }
                 catch (IOException) { }
@@ -238,6 +242,11 @@ namespace EnglishDictationTool
                 ProgressFiles.Recover(dir);
                 Check(!ProgressFiles.HasPendingSave(dir) && File.ReadAllText(a) == x &&
                     File.ReadAllText(b) == y && File.ReadAllText(c) == "{}", "large Unicode generation recovered intact");
+                var utf8 = new UTF8Encoding(false);
+                Check(File.ReadAllBytes(a).SequenceEqual(utf8.GetBytes(x))
+                    && File.ReadAllBytes(b).SequenceEqual(utf8.GetBytes(y))
+                    && File.ReadAllBytes(c).SequenceEqual(utf8.GetBytes("{}")),
+                    "segmented and single writes retain exact UTF-8 bytes through recovery");
             }
         }
 

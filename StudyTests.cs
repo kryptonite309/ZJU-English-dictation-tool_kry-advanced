@@ -502,6 +502,35 @@ namespace EnglishDictationTool
                 && latestFour.sourceListIds[1] == newer[0].id
                 && latestFour.sourceListIds[3] == newer[2].id,
                 "b 按最近四个列表筛选，再按时间正序呈现");
+            // Warm caches, then change a word shared by the live review and a
+            // historical new-word list. The on-disk export must agree after undo.
+            var reviewWord = store.CurrentTask().word;
+            var originList = store.Lists.First(x => x.kind == "new" && latestFour.sourceListIds.Contains(x.id)
+                && x.items.Any(y => y.word.Equals(reviewWord)));
+            string export = Path.Combine(root, "study_lists", originList.id + ".json");
+            var codec = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+            Func<bool> exported = delegate
+            {
+                return codec.Deserialize<StudyList>(File.ReadAllText(export)).items
+                    .Single(x => x.word.Equals(reviewWord)).mastered;
+            };
+            Func<StudyState> disk = delegate
+            {
+                return codec.Deserialize<StudyState>(File.ReadAllText(Path.Combine(root, "study_state.json")));
+            };
+            string separate = Path.Combine(root, "study_lists",
+                store.Lists.First(x => x.kind == "new" && !x.items.Any(y => y.word.Equals(reviewWord))).id + ".json");
+            string undamaged = File.ReadAllText(separate);
+            File.WriteAllText(separate, "{}");
+            Require(!exported() && store.MasterCurrent(firstDay.AddDays(10).AddMinutes(2)).Equals(reviewWord)
+                && exported() && File.ReadAllText(separate) == undamaged
+                && disk().lists.Single(x => x.id == latestFour.id).history.Last().mastered
+                && disk().lists.Single(x => x.id == originList.id).items.Single(x => x.word.Equals(reviewWord)).mastered,
+                "斩词写回活动历史、原始列表和导出，仍校验无关导出");
+            Require(store.Undo().Equals(reviewWord) && !exported()
+                && !disk().lists.Single(x => x.id == originList.id).items.Single(x => x.word.Equals(reviewWord)).mastered
+                && !disk().lists.Single(x => x.id == latestFour.id).history.Any(x => x.mastered),
+                "撤销同步恢复各列表及导出文件");
             store.EndActive("list_review", firstDay.AddDays(11));
             string masteryRoot = Path.Combine(root, "mastery_test");
             string masteryBook = Path.Combine(masteryRoot, "data", "book1");

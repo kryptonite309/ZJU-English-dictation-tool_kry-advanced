@@ -49,6 +49,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Measure-Flow.ps1
 
 每个学习目录持有一个独占会话锁。启动先处理备份恢复日志，再处理未完成的作答提交，随后检查旧进度并建立升级安全副本。`data/_progress-save` 用于记录提交清单、暂存文件、会话锁与既有文件标记。正式升级保留 `data/preserve-archived-progress-v1.4.0.flag`。发生保存异常后停止后续写入，重启时检查整个批次。
 
+保存大进度时，`ProgressFiles.StageParts` 在调用线程复制字符串引用，用一个 UTF-8 编码器依次写入整个文件，避免为每次斩词或撤销再分配整份存档大小的字符串。仍须完成写入、强制落盘和回读校验，才能发布提交清单。`flow` 覆盖分段边界跨过代理项、调用方修改引用数组及中断恢复的字节一致性。
+
 每日撤销使用 `undoV2`，并保留旧客户端要求的非空数组类型 `undo`。旧版只会看到空数组，避免误把局部快照当成全部进度。撤销按题组和单词校验最近的学习状态，收藏归属独立保存。自由与专项练习分别写 `practice_state.json` 和 `drill_state.json`。学习日统计从原始作答计算，同词去重，撤销后重新核算。
 
 自由练习的范围保存在学习设置的 `freeRanges` 中。旧版缺少这个字段时，沿用 `freeBook`、`freeUnits` 与 `freeUnitsConfigured`。空数组表示主动清空。保存时仍写入一份单本词书的兼容范围。旧程序只能识别这一本，若在旧程序中保存设置，跨书选择可能需要重新勾选。暂停续练直接读取原题组和草稿。
@@ -65,7 +67,16 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Measure-Flow.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Run-UpgradeRoundTrip.ps1 -PreviousExe 'C:\QA\v1.4.3\main.exe'
 ```
 
-## v2.2.1 正式版打包
+## 连斩与还原的性能验收
+
+Windows 的练习窗口通过 `StyledCanvas` 启动 `MasteryRenderer`。渲染线程独占 Direct3D 11、DXGI、Direct2D 和 DirectComposition 资源，窗口线程只传入单词、画布尺寸和倒放位置。`CompositionSurface.cs` 里的接口顺序对应 Windows SDK 的 `dxgi1_3.h`、`dcomp.h` 和 `d2d1.h`，`DirectInk.cs` 还使用 `d2d1_2.h`。大尺寸视频壁纸在后台调用 Windows 自带的 [WIC 缩放器](https://learn.microsoft.com/en-us/windows/win32/api/wincodec/nf-wincodec-iwicbitmapscaler-initialize)，按 `wincodec.h` 定义读取可见区域，释放本帧资源后才允许复用缓冲区。调整接口时需要同时核对槽位、签名、结构体布局和资源所有权。
+
+- `voice-pack` 覆盖画面几何、快速替换、倒放、输入中断、异常取消、静态反馈以及同步保存时的播放。`video` 覆盖大画面缩放、被遮挡时跳过读取、恢复和调整尺寸。`study` 核验跨列表斩词及撤销写回。
+- 在普通大小和高分屏上分别打开每日学习、自由练习。先用纯色，再用图片和无声视频。快速连续斩词，立即撤销，输入新答案，再测试最小化、恢复及「减少动效」。每次只应显示最新一词，输入焦点和当前题保持可用。
+- 性能测试需在隔离副本中进行。用 `Stopwatch.GetTimestamp()` 标记动作入口，`MasteryRenderer.FrameProbe` 返回提交起止时刻和动画进度。分别报告首次和预热后的提交耗时、帧间隔和同步保存时间。离屏提交率不能代替屏幕实测。需要确认首次刷新时，可在测试程序中读取 [DXGI 帧统计](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/ns-dxgi-dxgi_frame_statistics)。完全离屏时合成器可能停止更新统计。
+- [可等待交换链](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_3/nf-dxgi1_3-idxgiswapchain2-getframelatencywaitableobject)只在有动画时等待下一帧。程序空闲时不轮询屏幕，测试探针默认为空，不记录用户的单词或作答。
+
+## v2.2.2 正式版打包
 
 在公开源码根目录运行。完整回归会打印一个全新的 `Kry-Regression-…` 目录，使用其中经过回归验证的程序打包。将下例中的路径改为该次测试输出路径。
 
@@ -73,13 +84,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Run-UpgradeRound
 $qa = 'C:\QA\Kry-Regression-example'
 $report = Get-Content -LiteralPath "$qa\result.json" -Raw | ConvertFrom-Json
 $exe = Join-Path $qa '_build\main.exe'
-if ($report.skipVideo -or $report.isolatedPreview -or $report.passed.Count -ne 24 -or
+if ($report.skipVideo -or $report.isolatedPreview -or $report.passed.Count -ne 25 -or
     (Get-FileHash -LiteralPath $exe).Hash -ne $report.executableSha256) { throw '请检查正式版回归结果' }
 powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\package.ps1 -ReleaseBinary $exe -CheckExplorer
 powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\Check-Package.ps1 -ReleaseBinary $exe -CheckExplorer
 ```
 
-默认写入 `_build/packages/v2.2.1`，可用 `-OutputDirectory` 指定其他目录。完整包与升级包共享同一程序。打包脚本按允许清单读取公开词书、说明和保护标记。检查时同时核对程序集版本、产品版本、入口点和体验版标志。公开词书、词性表和保护标记沿用 v2.0.0 的内容指纹。
+默认写入 `_build/packages/v2.2.2`，可用 `-OutputDirectory` 指定其他目录。完整包与升级包共享同一程序。打包脚本按允许清单读取公开词书、说明和保护标记。检查时同时核对程序集版本、产品版本、入口点和体验版标志。公开词书、词性表和保护标记沿用 v2.0.0 的内容指纹。
 
 双端合并发布时，先独立检查两个 Windows 压缩包和签名 APK，再将三者复制到新的发布目录。在该目录生成包含三个文件的 `SHA256SUMS.txt`，每行写小写 SHA-256、两个空格及文件名。最新发布的标签使用 Windows 版本号，升级包文件名与清单名需和 `UpdateService` 一致。用 `.\tests\Check-Package.ps1 -JointRelease -OutputDirectory <联合发布目录> -ReleaseBinary <已测试程序路径>` 同时验证三个校验值及升级流程。APK 签名和内容另用 `android/tools/check_apk.py` 核对。
 
