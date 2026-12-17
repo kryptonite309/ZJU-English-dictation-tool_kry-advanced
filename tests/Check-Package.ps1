@@ -3,7 +3,7 @@
 # No GitHub calls. Never execute code obtained solely from a ZIP or a checksum list.
 [CmdletBinding()]
 param(
-    [Alias('PackageDirectory')][string]$OutputDirectory = '_build\packages\v2.2.0',
+    [Alias('PackageDirectory')][string]$OutputDirectory = '_build\packages\v2.2.1',
     [string]$ReleaseBinary = '_build\main.exe',
     [switch]$CheckExplorer,
     [switch]$JointRelease
@@ -52,15 +52,15 @@ $version = $updater.GetField('CurrentVersion', $flags).GetRawConstantValue()
 # Preview builds share the numeric version with production, but they cannot
 # update in place and use their own directory as the only profile.
 $productVersion = $updater.GetField('ProductVersion', $flags).GetRawConstantValue()
-if ($version -cne '2.2.0' -or $productVersion -cne $version -or $updater.GetField('IsolatedPreview', $flags).GetValue($null) -or
+if ($version -cne '2.2.1' -or $productVersion -cne $version -or $updater.GetField('IsolatedPreview', $flags).GetValue($null) -or
     [Diagnostics.FileVersionInfo]::GetVersionInfo($binary).ProductVersion -cne $version -or
     $assembly.EntryPoint.DeclaringType.FullName -cne 'EnglishDictationTool.Program' -or
-    $assembly.GetName().Version -ne [version]'2.2.0.0' -or $assembly.GetType('EnglishDictationTool.StudyTests') -or
+    $assembly.GetName().Version -ne [version]'2.2.1.0' -or $assembly.GetType('EnglishDictationTool.StudyTests') -or
     $assembly.EntryPoint.Name -cne 'Main' -or $assembly.GetType('EnglishDictationTool.StabilityTests')) {
-    throw "程序必须为 v2.2.0 的正式入口，当前版本为 $productVersion。"
+    throw "程序必须为 v2.2.1 的正式入口，当前版本为 $productVersion。"
 }
-$full = 'ZJU-English-dictation-tool_kry-advanced-v2.2.0-full.zip'
-$upgrade = 'ZJU-English-dictation-tool_kry-advanced-v2.2.0-upgrade.zip'
+$full = 'ZJU-English-dictation-tool_kry-advanced-v2.2.1-full.zip'
+$upgrade = 'ZJU-English-dictation-tool_kry-advanced-v2.2.1-upgrade.zip'
 $sumFile = 'SHA256SUMS.txt'
 if ($names.GetMethod('FullPackageName', $flags).Invoke($null, @([version]$version)) -cne $full -or
     $names.GetMethod('UpgradePackageName', $flags).Invoke($null, @([version]$version)) -cne $upgrade -or
@@ -98,8 +98,8 @@ $catalogHash = Get-BytesDigest ($utf8.GetBytes(($records -join [char]10)))
 if ($catalogHash -cne '3FA5A4171477F0C92D48C395BF68E19EF17E3CE41EECDB95177416672D2D6000') {
     throw '词书、词性表或进度保护标记的内容与 v2.0.0 公开基准不符。'
 }
-$fullList = @('main.exe', 'QUICK_START_v2.2.0.txt') + $catalog
-$upgradeList = @('main.exe', 'UPGRADE_v2.2.0.txt', $guard)
+$fullList = @('main.exe', 'QUICK_START_v2.2.1.txt') + $catalog
+$upgradeList = @('main.exe', 'UPGRADE_v2.2.1.txt', $guard)
 $trusted = @{}
 foreach ($name in ($fullList + $upgradeList)) {
     if ($name -ceq 'main.exe') { $trusted[$name] = $binaryHash; continue }
@@ -108,7 +108,7 @@ foreach ($name in ($fullList + $upgradeList)) {
     if ($name.EndsWith('.txt')) {
         $bytes = [IO.File]::ReadAllBytes($source)
         if ([BitConverter]::ToString($bytes,0,3) -cne 'EF-BB-BF' -or
-            !$utf8.GetString($bytes).Contains('v2.2.0')) { throw "说明文件版本或 UTF-8 BOM 有误  $name" }
+            !$utf8.GetString($bytes).Contains('v2.2.1')) { throw "说明文件版本或 UTF-8 BOM 有误  $name" }
     }
 }
 

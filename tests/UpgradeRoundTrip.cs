@@ -48,7 +48,7 @@ internal static class UpgradeRoundTrip
             int step = int.Parse(args[0]);
             string version = (string)AppType("UpdateService").GetField("CurrentVersion").GetRawConstantValue();
             bool modern = step % 2 == 1;
-            Check(modern ? version == "2.2.0" : version == "2.1.2" || version == "1.4.3" || version == "2.0.0" || version == "2.1.0" || version == "2.1.1",
+            Check(modern ? version == "2.2.1" : version == "2.2.0" || version == "2.1.2" || version == "1.4.3" || version == "2.0.0" || version == "2.1.0" || version == "2.1.1",
                 "unexpected executable " + version);
             Type files = modern ? AppType("ProgressFiles") : null;
             using (var session = modern ? (IDisposable)Call(files, "OpenSession", root) : null)

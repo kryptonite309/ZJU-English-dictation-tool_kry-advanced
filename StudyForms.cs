@@ -390,6 +390,7 @@ namespace EnglishDictationTool
             answer = new TextBox { Dock = DockStyle.Fill, Font = Theme.LogFont,
                 AutoSize = false,
                 Margin = new Padding(0, 8, 0, 8) };
+            answer.TextChanged += delegate { if (answer.TextLength > 0) display.DismissMastery(); };
             answer.KeyDown += delegate(object sender, KeyEventArgs e)
             {
                 if (e.KeyCode != Keys.Enter) return;
@@ -591,6 +592,7 @@ namespace EnglishDictationTool
         private void BeginPauseOverlay(bool persist)
         {
             if (OpenedList == null || summaryView != null) return;
+            display.DismissMastery();
             store.SaveTogether(delegate
             {
                 if (persist)
@@ -1120,6 +1122,7 @@ namespace EnglishDictationTool
             WordEntry mastered = store.MasterCurrent(DateTime.Now);
             if (mastered == null) return;
             ShowStep();
+            display.ShowMastery(GameEngine.CleanEnglish(mastered), store.Settings.reduceMotion);
             progress.ShowMastered(appearance.MasteryDetail(mastered), ledger.Snapshot(DateTime.Now),
                 store.Settings.reduceMotion);
         }

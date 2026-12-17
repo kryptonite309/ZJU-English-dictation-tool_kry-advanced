@@ -57,7 +57,7 @@ namespace EnglishDictationTool
     // Live in the existing footer. No popup, new window, delayed navigation or focus change.
     internal sealed class ModernProgressBar : Control
     {
-        private const int TravelMs = 225, HighlightMs = 360, MasteryMs = 640;
+        private const int TravelMs = 225, HighlightMs = 360;
         private const TextFormatFlags TextFlags = TextFormatFlags.VerticalCenter |
             TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
         private readonly Timer timer = new Timer { Interval = 16 };
@@ -124,7 +124,7 @@ namespace EnglishDictationTool
                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             timer.Tick += delegate
             {
-                if (clock.ElapsedMilliseconds >= (mastered ? MasteryMs : HighlightMs) || !CanAnimate()) StopMotion();
+                if (clock.ElapsedMilliseconds >= HighlightMs || !CanAnimate()) StopMotion();
                 Invalidate();
             };
         }
@@ -247,82 +247,31 @@ namespace EnglishDictationTool
         private static readonly Color Gold = Color.FromArgb(255, 213, 113);
         private static readonly Color Bronze = Color.FromArgb(39, 35, 29);
 
-        // A gold seal, moving blade and a short spark burst all fit within the status row.
+        // The canvas owns the animation. Keep the result and custom prompt legible
+        // in the footer even when typing dismisses the central stamp immediately.
         private int DrawMastery(Graphics g, int available, int height)
         {
-            if (available <= 0) return 0;
-            float t = clock.IsRunning ? Math.Min(1f, (float)clock.Elapsed.TotalMilliseconds / MasteryMs) : 1f;
-            int h = height - 2;
-            int mid = height / 2;
-            int baseWidth = h * 2 + Measure(g, result, strong) + 18;
-            int width = Math.Min(available, baseWidth + Math.Min(h * 8, Measure(g, detail, normal) + 28));
-            if (width < h * 2 + 32)
+            int h = height - 2, mid = height / 2;
+            int title = Measure(g, result, strong) + 2;
+            int width = Math.Min(available, h + title + 14 + Math.Min(h * 9, Measure(g, detail, normal) + 27));
+            if (width < h + title + 8)
             {
-                TextRenderer.DrawText(g, result, strong, new Rectangle(0,0,width,height),
+                TextRenderer.DrawText(g, result, strong, new Rectangle(0, 0, width, height),
                     Gold, TextFlags | TextFormatFlags.EndEllipsis);
                 return width;
             }
-            float pop = (float)Math.Sin(Math.Min(1, t * 2.4f) * Math.PI);
-            int side = Math.Max(12, (int)(h * (.74f + .09f * pop)));
-            int seal = h * 2 / 3;
-            RewardVisuals.Fill(g, new Rectangle(0,1,width,h), h/2, Bronze);
-            var save = g.Save();
-            g.TranslateTransform(seal,mid);
-            g.RotateTransform(-13 + 12 * pop);
-            RewardVisuals.Fill(g,new Rectangle(-side/2,-side/2,side,side),Math.Max(3,side/4),Gold);
-            using (var brush = new SolidBrush(Bronze))
-            using (var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                g.DrawString("斩", strong, brush, 0f, 0f, fmt);
-            g.Restore(save);
-            int left = h * 4 / 3;
-            int title = Math.Min(width - left - h, Measure(g,result,strong) + 2);
-            TextRenderer.DrawText(g, result, strong, new Rectangle(left,0,Math.Max(1,title),height),
-                Gold, TextFlags | TextFormatFlags.EndEllipsis);
-            int divider = left + title + 11;
-            int remaining = width - divider - h - 12;
+            RewardVisuals.Fill(g, new Rectangle(0, 1, width, h), h / 2, Bronze);
+            RewardVisuals.Check(g, h / 2, mid, h * .28f, Gold);
+            TextRenderer.DrawText(g, result, strong, new Rectangle(h, 0, title, height), Gold, TextFlags);
+            int divider = h + title + 10;
+            int remaining = width - divider - 20;
             if (remaining > 20)
             {
-                using (var pen = new Pen(Color.FromArgb(120,Gold)))
+                using (var pen = new Pen(Color.FromArgb(120, Gold)))
                     g.DrawLine(pen, divider, h / 4, divider, h * 3 / 4);
-                TextRenderer.DrawText(g, detail, normal, new Rectangle(divider + 9,0,remaining,height),
+                TextRenderer.DrawText(g, detail, normal, new Rectangle(divider + 9, 0, remaining, height),
                     Color.White, TextFlags | TextFormatFlags.EndEllipsis);
             }
-            save = g.Save();
-            g.SetClip(new Rectangle(1,1,width-2,h), CombineMode.Intersect);
-            float strike = Math.Min(1f,t / .34f);
-            if (strike < 1)
-            {
-                float x = -h + (width + 2 * h) * (1 - (1-strike)*(1-strike));
-                using (var brush = new SolidBrush(Color.FromArgb(145,Gold)))
-                    g.FillPolygon(brush, new [] { new PointF(x - h * 1.5f,h), new PointF(x,0),
-                        new PointF(x + .56f*h,0), new PointF(x - 1.16f*h,h) });
-                using (var flash = new Pen(Color.White, Math.Max(1,h*.052f)))
-                    g.DrawLine(flash, x - 1.16f*h, h, x + .56f*h, 1f);
-            }
-            float end = width - h * .68f;
-            float burst = (t - .09f) / .91f;
-            if (burst > 0 && burst < 1)
-            {
-                float radius = h * (.19f + .46f * (1-(1-burst)*(1-burst)));
-                using (var spark = new Pen(Color.FromArgb((int)(255*(1-burst)),Gold), Math.Max(1.4f,h*.056f)))
-                {
-                    spark.StartCap = spark.EndCap = LineCap.Round;
-                    for (int i=0; i<10; i++)
-                    {
-                        float dx = (float)Math.Cos(i*Math.PI/5), dy = .7f * (float)Math.Sin(i*Math.PI/5);
-                        float span = radius + h * (.15f + .11f*(i%2)) * (1-burst);
-                        g.DrawLine(spark, end+dx*radius,mid+dy*radius,end+dx*span,mid+dy*span);
-                    }
-                }
-            }
-            float size = h * (.21f + .065f * pop);
-            using (var check = new Pen(Gold,Math.Max(1.6f,h*.078f)))
-            {
-                check.StartCap = check.EndCap = LineCap.Round;
-                g.DrawLine(check,end-size,mid,end-.35f*size,mid+.58f*size);
-                g.DrawLine(check,end-.35f*size,mid+.58f*size,end+size,mid-.65f*size);
-            }
-            g.Restore(save);
             return width;
         }
 

@@ -127,6 +127,7 @@ $target += @(
     "$sourceDirectory\WordbookStudio.cs" `
     "$sourceDirectory\LearningGoals.cs" `
     "$sourceDirectory\RewardVisuals.cs" `
+    "$sourceDirectory\MasteryBurst.cs" `
     "$sourceDirectory\PhraseAnswers.cs" `
     "$sourceDirectory\ProgressFiles.cs" `
     "$sourceDirectory\Main.cs" `

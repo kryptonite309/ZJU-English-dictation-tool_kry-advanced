@@ -65,7 +65,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Measure-Flow.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Run-UpgradeRoundTrip.ps1 -PreviousExe 'C:\QA\v1.4.3\main.exe'
 ```
 
-## v2.2.0 正式版打包
+## v2.2.1 正式版打包
 
 在公开源码根目录运行。完整回归会打印一个全新的 `Kry-Regression-…` 目录，使用其中经过回归验证的程序打包。将下例中的路径改为该次测试输出路径。
 
@@ -79,7 +79,7 @@ powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\package.ps1 -Rele
 powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\Check-Package.ps1 -ReleaseBinary $exe -CheckExplorer
 ```
 
-默认写入 `_build/packages/v2.2.0`，可用 `-OutputDirectory` 指定其他目录。完整包与升级包共享同一程序。打包脚本按允许清单读取公开词书、说明和保护标记。检查时同时核对程序集版本、产品版本、入口点和体验版标志。公开词书、词性表和保护标记沿用 v2.0.0 的内容指纹。
+默认写入 `_build/packages/v2.2.1`，可用 `-OutputDirectory` 指定其他目录。完整包与升级包共享同一程序。打包脚本按允许清单读取公开词书、说明和保护标记。检查时同时核对程序集版本、产品版本、入口点和体验版标志。公开词书、词性表和保护标记沿用 v2.0.0 的内容指纹。
 
 双端合并发布时，先独立检查两个 Windows 压缩包和签名 APK，再将三者复制到新的发布目录。在该目录生成包含三个文件的 `SHA256SUMS.txt`，每行写小写 SHA-256、两个空格及文件名。最新发布的标签使用 Windows 版本号，升级包文件名与清单名需和 `UpdateService` 一致。用 `.\tests\Check-Package.ps1 -JointRelease -OutputDirectory <联合发布目录> -ReleaseBinary <已测试程序路径>` 同时验证三个校验值及升级流程。APK 签名和内容另用 `android/tools/check_apk.py` 核对。
 

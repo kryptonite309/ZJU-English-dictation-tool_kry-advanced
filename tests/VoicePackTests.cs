@@ -143,11 +143,122 @@ namespace EnglishDictationTool
                 Check(notebooks.GetNotebook(first)==Notebooks.Mastered &&
                     status.AccessibleName.Contains("拿下 " + GameEngine.CleanEnglish(first)),
                     "daily shortcut confirms mastery and honours the custom prompt");
-                Pump(120);
-                Capture(form,"daily-stamp");
+                var canvas = Field<StyledCanvas>(form, "display");
+                PaintCanvas(canvas);
+                int passes = canvas.LayoutPasses;
+                Pump(150);
+                Capture(form, "daily-stamp");
+                Check(Field<MasteryBurst>(canvas, "mastery") != null && canvas.LayoutPasses == passes
+                    && !canvas.ContentText.Contains(GameEngine.CleanEnglish(first)),
+                    "daily stamp uses the visible canvas without changing the next word or its layout");
                 Call(form,"Undo");
-                Check(notebooks.GetNotebook(first)!=Notebooks.Mastered && status.AccessibleName=="学习进度",
+                Check(notebooks.GetNotebook(first)!=Notebooks.Mastered && status.AccessibleName=="学习进度"
+                    && Field<MasteryBurst>(canvas, "mastery") == null,
                     "daily undo restores the original card and clears the stamp");
+            }
+            MasteryOnCanvas();
+            FreeMastery();
+        }
+
+        private static void MasteryOnCanvas()
+        {
+            using (var form = new Form { ClientSize = new Size(1000, 390) })
+            using (var canvas = new StyledCanvas { Dock = DockStyle.Fill })
+            {
+                form.Controls.Add(canvas);
+                canvas.SetAppearance(new AppearanceStore(root), "free");
+                ShowOffscreen(form);
+                canvas.Topic("看释义拼写", "2 / 3");
+                canvas.Add("下一题", "meaning");
+                canvas.ShowMastery("consequently", false);
+                PaintCanvas(canvas);
+                Pump(145);
+                using (var image = new Bitmap(canvas.Width, canvas.Height))
+                {
+                    canvas.DrawToBitmap(image, canvas.ClientRectangle);
+                    int gold = 0;
+                    for (int y = 100; y < 325; y += 3)
+                        for (int x = 220; x < 780; x += 3)
+                        {
+                            var pixel = image.GetPixel(x, y);
+                            if (pixel.R > 190 && pixel.G > 115 && pixel.R - pixel.B > 50) gold++;
+                        }
+                    Check(gold > 420, "large gold seal is visible in the middle of the question area");
+                }
+                int passes = canvas.LayoutPasses;
+                Pump(940);
+                Check(!canvas.Moving && canvas.LayoutPasses == passes && Field<MasteryBurst>(canvas, "mastery") == null,
+                    "expired mastery frees its bitmap and stops the existing animation timer");
+                form.ClientSize = new Size(480, 196);
+                canvas.ShowMastery("during / in / throughout / over the course of sth.", true);
+                Capture(canvas, "central-reduced");
+                var timer = Field<Timer>(canvas, "transition");
+                Check(Field<MasteryBurst>(canvas, "mastery").Still && timer.Interval >= 700,
+                    "reduced motion uses one still frame and a dismissal timer");
+                form.ClientSize = new Size(660, 280);
+                PaintCanvas(canvas);
+                Pump(810);
+                Check(!canvas.Moving, "still stamp also disappears");
+                canvas.ShowMastery("epic", false);
+                PaintCanvas(canvas);
+                Check(timer.Interval == 15, "motion resumes after leaving reduced mode");
+                form.Hide();
+                Check(!canvas.Moving && Field<MasteryBurst>(canvas, "mastery") == null,
+                    "hiding the owner clears pending mastery");
+            }
+        }
+
+        private static void FreeMastery()
+        {
+            using (var main = new MainForm())
+            {
+                var study = Field<StudyStore>(main, "study");
+                study.Settings.timerEnabled = false;
+                study.Settings.undoLimit = 5;
+                var practice = Field<PracticeStore>(main, "practice");
+                var engine = Field<GameEngine>(main, "engine");
+                var input = Field<TextBox>(main, "inputLine");
+                var canvas = Field<StyledCanvas>(main, "logArea");
+                var window = Field<Form>(main, "freePracticeWindow");
+                var words = new List<WordEntry> {
+                    new WordEntry { english = "consequently", chinese = "因此" },
+                    new WordEntry { english = "tumour", chinese = "肿瘤" },
+                    new WordEntry { english = "therapy", chinese = "治疗" }
+                };
+                engine.StartTargeted(words, "word");
+                practice.Begin(engine);
+                Call(main, "AskNextQuestion");
+                Field<Button>(main, "freeStartButton").Visible = false;
+                Field<Button>(main, "freePauseButton").Visible = true;
+                ShowOffscreen(window);
+                window.ClientSize = new Size(1080, 695);
+                Call(main, "MasterCurrentWord");
+                PaintCanvas(canvas);
+                Pump(120);
+                Capture(window, "free-stamp");
+                var first = Field<MasteryBurst>(canvas, "mastery");
+                Check(first != null && engine.GetNextQuestion().english == "tumour" && input.Enabled
+                    && !canvas.ContentText.Contains("consequently"), "free mastery runs over a live new question");
+                input.Text = "a";
+                Check(!canvas.Moving && input.Text == "a" && engine.CurrentIndex == 1,
+                    "typing dismisses the effect without consuming the first character or skipping the new word");
+                Call(main, "MasterCurrentWord");
+                PaintCanvas(canvas);
+                Call(main, "UndoStudy");
+                Check(Field<MasteryBurst>(canvas, "mastery") == null && engine.GetNextQuestion().english == "therapy",
+                    "undo removes the stamp even if the current question stays on screen");
+                Call(main, "MasterCurrentWord");
+                var prior = Field<MasteryBurst>(canvas, "mastery");
+                Call(main, "MasterCurrentWord");
+                PaintCanvas(canvas);
+                var last = Field<MasteryBurst>(canvas, "mastery");
+                Check(prior != null && last != null && last != prior && Field<string>(last, "word") == "tumour"
+                    && !input.Enabled && canvas.ContentText.Contains("本轮完成"),
+                    "rapid mastery replaces the running stamp and confirms the final word");
+                Call(main, "UndoStudy");
+                Check(Field<MasteryBurst>(canvas, "mastery") == null && input.Enabled
+                    && engine.GetNextQuestion().english == "tumour", "undo after the last word restores live input");
+                window.Hide();
             }
         }
     }

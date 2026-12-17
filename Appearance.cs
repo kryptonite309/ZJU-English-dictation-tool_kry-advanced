@@ -434,8 +434,11 @@ namespace EnglishDictationTool
         private readonly System.Diagnostics.Stopwatch motion = new System.Diagnostics.Stopwatch();
         private readonly Timer transition = new Timer { Interval = 15 };
         private const int Duration = 112;
+        private MasteryBurst mastery;
+        private Form masteryOwner;
         private bool pendingMotion, dirty = true, resetScroll;
         private float margin, inset, textWidth, topicHeight, measuredDpi;
+        private float inkRight, inkBottom;
         private Size measuredSize;
         private string topic, position;
         private bool correctionTopic;
@@ -462,9 +465,13 @@ namespace EnglishDictationTool
             typed.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces;
             transition.Tick += delegate
             {
-                if (motion.ElapsedMilliseconds >= Duration || !Visible) StopMotion();
+                if (!Visible || (mastery != null && mastery.Still)
+                    || motion.ElapsedMilliseconds >= (mastery == null ? Duration : mastery.Duration))
+                    StopMotion();
                 Invalidate();
             };
+            MouseWheel += delegate { DismissMastery(); };
+            MouseDown += delegate { DismissMastery(); };
             ContextMenuStrip menu = new ContextMenuStrip();
             menu.Items.Add("复制全部内容", null, delegate { Clipboard.SetText(ContentText); });
             ContextMenuStrip = menu;
@@ -505,11 +512,52 @@ namespace EnglishDictationTool
             Invalidate();
         }
 
+        // A successful mastery takes the place of the normal 112 ms entrance.
+        // Reuse the existing timer, and start it only once the new prompt is on screen.
+        public void ShowMastery(string word, bool reduceMotion)
+        {
+            StopMotion();
+            if (!Visible || !IsHandleCreated || IsDisposed) return;
+            var owner = FindForm();
+            if (owner == null || !owner.Visible || owner.WindowState == FormWindowState.Minimized) return;
+            masteryOwner = owner;
+            owner.VisibleChanged += MasteryOwnerChanged;
+            owner.Resize += MasteryOwnerChanged;
+            mastery = new MasteryBurst(word, reduceMotion);
+            pendingMotion = true;
+            Invalidate();
+        }
+
+        private void MasteryOwnerChanged(object sender, EventArgs args)
+        {
+            if (masteryOwner != null && (!masteryOwner.Visible || masteryOwner.WindowState == FormWindowState.Minimized))
+                DismissMastery();
+        }
+
+        public void DismissMastery()
+        {
+            if (mastery == null) return;
+            StopMotion();
+            Invalidate();
+        }
+
         private void StopMotion()
         {
             pendingMotion = false;
             transition.Stop();
             motion.Reset();
+            if (mastery == null) return;
+            masteryOwner.VisibleChanged -= MasteryOwnerChanged;
+            masteryOwner.Resize -= MasteryOwnerChanged;
+            masteryOwner = null;
+            mastery.Dispose();
+            mastery = null;
+        }
+
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            StopMotion();
+            base.OnHandleDestroyed(e);
         }
 
         protected override void OnVisibleChanged(EventArgs e)
@@ -639,6 +687,7 @@ namespace EnglishDictationTool
                 textWidth = Math.Max(32, ClientSize.Width - 2 * margin);
                 topicHeight = topicFont.GetHeight(g) + 12;
                 float y = inset;
+                inkRight = inkBottom = 0;
                 if (!string.IsNullOrEmpty(topic)) y += topicHeight + (compact ? 16 : 28);
                 float spacing = compact ? 7 : 19;
                 foreach (Block block in blocks)
@@ -709,11 +758,16 @@ namespace EnglishDictationTool
             if (pendingMotion)
             {
                 pendingMotion = false;
-                if (Visible && AutoScrollPosition.Y == 0) { motion.Restart(); transition.Start(); }
+                if (Visible && (mastery != null || AutoScrollPosition.Y == 0))
+                {
+                    transition.Interval = mastery != null && mastery.Still ? mastery.Duration : 15;
+                    motion.Restart();
+                    transition.Start();
+                }
             }
             float offset = AutoScrollPosition.Y;
             if (!string.IsNullOrEmpty(topic)) DrawTopic(g, offset);
-            if (motion.IsRunning)
+            if (mastery == null && motion.IsRunning)
             {
                 double remaining = Math.Max(0, 1d - motion.Elapsed.TotalMilliseconds / Duration);
                 offset += (float)Math.Round(5 * remaining * remaining * remaining);
@@ -738,6 +792,14 @@ namespace EnglishDictationTool
                             new RectangleF(margin, y, textWidth + 2, r.Height + 2), regular);
                 }
             }
+            if (mastery != null)
+                mastery.Draw(g, ClientSize, PromptBounds(offset), (int)motion.ElapsedMilliseconds);
+        }
+
+        private RectangleF PromptBounds(float offset)
+        {
+            float top = string.IsNullOrEmpty(topic) ? 0 : inset + topicHeight;
+            return RectangleF.FromLTRB(0, top + offset, inkRight, Math.Max(top, inkBottom) + offset);
         }
 
         private bool LightBackground()
@@ -810,7 +872,9 @@ namespace EnglishDictationTool
                 {
                     int chars, lines;
                     string segment = MeasureChunk(paragraph, index);
-                    g.MeasureString(segment, font, new SizeF(textWidth, line * 1.25f), regular, out chars, out lines);
+                    var extent = g.MeasureString(segment, font, new SizeF(textWidth, line * 1.25f), regular, out chars, out lines);
+                    inkRight = Math.Max(inkRight, margin + extent.Width);
+                    inkBottom = top + y + line;
                     int n = SafeBreak(segment, chars);
                     if (n < segment.Length && InWord(segment[n]) && InWord(segment[n - 1]))
                     {
@@ -884,6 +948,8 @@ namespace EnglishDictationTool
                             runs.Add(new Run { Text = part, Font = font, Color = ink,
                                 Left = x, Top = top + y, Height = h, Example = true, Weight = weight });
                             x += w;
+                            inkRight = Math.Max(inkRight, margin + x + weight);
+                            inkBottom = Math.Max(inkBottom, top + y + h / 1.3f);
                         }
                         index += part.Length;
                     }

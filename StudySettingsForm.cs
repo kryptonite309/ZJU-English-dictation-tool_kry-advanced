@@ -466,7 +466,7 @@ namespace EnglishDictationTool
                 if (!quotaFold.Expanded || countsLoaded) return;
                 RefreshAvailableCounts();
             };
-            reduceMotion = Check("减少动效，保留答对和达标提示", draft.reduceMotion);
+            reduceMotion = Check("减少动效，保留答对、斩词和达标提示", draft.reduceMotion);
             timerEnabled = Check("显示并记录学习用时", draft.timerEnabled);
             timerPrecision = new DarkComboBox { Width = 260 };
             timerPrecision.Items.AddRange(new object[] { "精确到分钟", "精确到毫秒" });
