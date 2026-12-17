@@ -1,0 +1,6 @@
+<merge xmlns:android="http://schemas.android.com/apk/res/android">
+    <ImageView android:id="@+id/wall" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="centerCrop" android:importantForAccessibility="no" />
+    <View android:id="@+id/scrim" android:layout_width="match_parent" android:layout_height="match_parent" />
+    <FrameLayout android:id="@+id/surface" android:layout_width="match_parent" android:layout_height="match_parent" />
+</merge>

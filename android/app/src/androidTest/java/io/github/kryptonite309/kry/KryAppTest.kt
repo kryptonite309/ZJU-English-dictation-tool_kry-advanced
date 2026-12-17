@@ -1,0 +1,294 @@
+package io.github.kryptonite309.kry
+
+import android.os.SystemClock
+import android.util.Log
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
+import android.widget.TextView
+import androidx.room.Room
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.*
+import org.junit.Assert.*
+import org.junit.runner.RunWith
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/** Exercises the real widgets, queue and persistence against a disposable, independent Room profile. */
+@RunWith(AndroidJUnit4::class)
+class KryAppTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context = instrumentation.targetContext
+    private lateinit var scenario: ActivityScenario<KryActivity>
+    private lateinit var testStore: Progress
+    private lateinit var scratch: File
+
+    @Before fun start() {
+        check(context.packageName.endsWith(".debug"))
+        scenario = ActivityScenario.launch(KryActivity::class.java)
+        await { vm.ready && vm.busy == null }
+        val safe = CountDownLatch(1)
+        var chapters = emptyList<Chapter>()
+        var old: StudyDb? = null
+        main {
+            chapters = books.chapters.filterNot { it.custom }
+            old = vm.storage.db
+            vm.work("检查", { dao.countAttempts() }) { safe.countDown() }
+        }
+        assertTrue(safe.await(10, TimeUnit.SECONDS))
+        scratch = File(context.cacheDir,"qa-" + UUID.randomUUID())
+        testStore = Progress(Room.inMemoryDatabaseBuilder(context,StudyDb::class.java).build(),chapters,scratch)
+        testStore.initDefaults()
+        val cat = testStore.catalog()
+        val dash = testStore.overview()
+        main {
+            vm.storage = testStore
+            vm.catalog = cat
+            vm.dashboard = dash
+            vm.welcome = false
+            vm.options(o.copy(autoPreview = false, haptic = false, goal = 2))
+            tab(Page.HOME)
+        }
+        old?.close()
+    }
+
+    @After fun finish() {
+        if (::scenario.isInitialized) scenario.close()
+        if (::scratch.isInitialized) {
+            repeat(100) {
+                if (testStore.db.isOpen) SystemClock.sleep(10)
+            }
+            scratch.listFiles()?.filter { it.isFile }?.forEach { it.delete() }
+            scratch.delete()
+        }
+    }
+    private fun main(f: KryActivity.() -> Unit) = scenario.onActivity { it.f() }
+    private fun await(ms: Long = 10000, f: KryActivity.() -> Boolean) {
+        val until = SystemClock.uptimeMillis() + ms
+        do {
+            var ok = false
+            main { ok = f() }
+            if (ok) return
+            SystemClock.sleep(24)
+        } while (SystemClock.uptimeMillis() < until)
+        var reason = ""
+        main { reason = "page=$route busy=${vm.busy} fault=${vm.fault}, fatal=${vm.fatal}" }
+        fail("State timeout: $reason")
+    }
+    private fun children(root: View): Sequence<View> = sequence {
+        yield(root)
+        if (root is ViewGroup) repeat(root.childCount) { yieldAll(children(root.getChildAt(it))) }
+    }
+    private fun KryActivity.edit() = children(surface).filterIsInstance<EditText>().first()
+    private fun KryActivity.hit(name: String) {
+        var view = children(surface).firstOrNull {
+            it.isShown && (it.contentDescription?.toString() == name || (it is TextView && it.text.toString() == name))
+        } ?: error("Missing control $name on $route")
+        while (!view.isClickable) view = view.parent as View
+        view.performClick()
+    }
+    private fun KryActivity.enterHardware(repeatCount: Int = 0) {
+        val tick = SystemClock.uptimeMillis()
+        val time = tick*10 + 1
+        val key = KeyEvent(time,tick,KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_ENTER,repeatCount)
+        dispatchKeyEvent(key)
+        dispatchKeyEvent(KeyEvent.changeAction(key,KeyEvent.ACTION_UP))
+    }
+    private fun barrier() {
+        val done = CountDownLatch(1)
+        main { vm.persist { done.countDown() } }
+        assertTrue(done.await(10,TimeUnit.SECONDS))
+    }
+    private fun open(words: List<Word>, modes: List<Mode> = listOf(Mode.SPELL)) {
+        main { launchGame(Slot.FREE,"回归测试",words,modes) }
+        await { route.page == Page.GAME && quiz != null && vm.busy == null }
+    }
+
+    @Test fun letterAIsGradedOnceAndKeyboardKeepsItsConnection() {
+        open(listOf(Word("apple","苹果"),Word("book","书")))
+        var id = ""
+        main {
+            val box = edit()
+            box.setText("a")
+            enterHardware()
+            enterHardware(1)
+            box.onEditorAction(EditorInfo.IME_ACTION_DONE)
+            val g = vm.game!!
+            id = g.run.id
+            assertTrue(g.position.feedback)
+            assertEquals("a",g.position.draft)
+            assertEquals("apple",g.position.card(g.deck).word.term)
+            assertArrayEquals(intArrayOf(1,0),g.position.pending)
+            assertSame(box,edit())
+        }
+        barrier()
+        val wrong = testStore.dao.attempts(id).single()
+        assertEquals("a",wrong.typed)
+        assertFalse(wrong.correct)
+        scenario.recreate()
+        await { vm.game?.position?.feedback == true && quiz != null }
+        SystemClock.sleep(265)
+        main {
+            val field = edit()
+            field.onEditorAction(EditorInfo.IME_ACTION_DONE)
+            assertEquals(1,vm.game!!.position.current)
+            field.setText("book")
+            field.onEditorAction(EditorInfo.IME_ACTION_DONE)
+            assertEquals(0,vm.game!!.position.current)
+            assertSame(field,edit())
+            assertTrue(field.isFocused)
+            assertEquals("",field.text.toString())
+            field.setText("apple")
+            field.onEditorAction(EditorInfo.IME_ACTION_DONE)
+        }
+        await { route.page == Page.REPORT && vm.busy == null }
+        main {
+            assertEquals(2,data.today.distinctRight)
+            assertEquals("50%",data.today.accuracy)
+            assertEquals(1,data.today.corrections)
+            assertTrue(vm.lastGoal)
+            assertTrue(children(surface).any { it is TextView && it.text.contains("目标达成") })
+        }
+        barrier()
+        val restored = testStore.archive.inspect(testStore.archive.snapshots().first())
+        assertEquals(3,restored.attempts)
+        assertEquals(0,restored.active)
+    }
+
+    @Test fun previewDoesNotSendEnterToPause() {
+        val words = listOf(Word("apple","苹果"),Word("book","书"))
+        main { launchGame(Slot.NEW,"预览回车",words,listOf(Mode.SPELL),true) }
+        await { route.page == Page.GAME && quiz != null && vm.busy == null }
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER)
+        SystemClock.sleep(180)
+        main {
+            assertEquals(Page.GAME,route.page)
+            assertEquals(1,vm.game!!.position.current)
+        }
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER)
+        await { vm.game?.position?.current == 2 && edit().isShown }
+        main { assertTrue(edit().isFocused) }
+        barrier()
+        assertEquals(0L,testStore.dao.countAttempts())
+    }
+
+    @Test fun clozeHintsDraftPauseRotationAndUndo() {
+        val word = Word.custom("overeat","暴食","v.","She [[overeats]].")
+        open(listOf(word,Word.custom("eat","吃","v.","I [[eat]].")),listOf(Mode.CLOZE))
+        var id = ""
+        main {
+            id = vm.game!!.run.id
+            edit().onEditorAction(EditorInfo.IME_ACTION_DONE)
+            assertEquals(1,vm.game!!.position.hint)
+        }
+        SystemClock.sleep(140)
+        main {
+            enterHardware()
+            assertEquals(2,vm.game!!.position.hint)
+            edit().setText("overe")
+            hit("暂停并保存")
+        }
+        await { route.page == Page.HOME && vm.busy == null }
+        assertEquals(0L,testStore.dao.countAttempts())
+        main { resumeGame(id) }
+        await { route.page == Page.GAME && vm.busy == null }
+        main {
+            assertEquals(2,vm.game!!.position.hint)
+            assertEquals("overe",edit().text.toString())
+            edit().setText("overeat")
+            enterHardware()
+            assertTrue(vm.game!!.position.feedback)
+            hit("撤销上一步")
+            // Simulate the late lifecycle checkpoint while still waiting for the undo.
+            vm.checkpoint(true)
+        }
+        scenario.recreate()
+        await { vm.busy == null && vm.game?.position?.feedback == false }
+        barrier()
+        val snapshot = testStore.resume(id)
+        assertEquals(0,snapshot.position.current)
+        assertEquals("overeat",snapshot.position.draft)
+        assertEquals(0,snapshot.position.attempted.cardinality())
+        assertEquals(0L,testStore.dao.countAttempts())
+        val file = testStore.archive.checkpoint("manual")
+        assertEquals(1,testStore.archive.inspect(file).active)
+    }
+
+    @Test fun crossBookSelectionAndGuideLeaveHistoryClean() {
+        main {
+            startGuide()
+            edit().setText("overeats")
+            edit().onEditorAction(EditorInfo.IME_ACTION_DONE)
+            assertTrue(vm.guideReady)
+            hit("下一步")
+            edit().setText("as far as I'm concerned")
+            edit().onEditorAction(EditorInfo.IME_ACTION_DONE)
+            assertTrue(vm.guideReady)
+            hit("下一步"); hit("演示暂停"); hit("演示收藏")
+            assertTrue(vm.guideStar)
+            hit("下一步"); hit("book2 · unit8-2"); hit("book3 · unit1-2")
+            assertEquals(3,vm.guideRange.size)
+            hit("完成教程")
+            hit("自由练习"); hit("跨书选择范围")
+            hit("清空全部"); hit("连续选择"); hit("unit8-1")
+            hit("book3  0/16"); hit("unit1-2"); hit("完成")
+            assertEquals(4,vm.draft.units.size)
+            assertEquals(2,vm.draft.units.map { it.substringBefore('\u001f') }.distinct().size)
+            hit("只保存设置")
+            assertEquals(4,o.units.size)
+        }
+        barrier()
+        assertTrue(testStore.dao.clips().isEmpty())
+        assertEquals(0L,testStore.dao.countAttempts())
+        assertTrue(testStore.dao.activeRuns().isEmpty())
+    }
+
+    @Test fun uiSubmissionToFollowingDraw() {
+        val n = InstrumentationRegistry.getArguments().getString("uiSamples")?.toIntOrNull()?.coerceIn(50,1000) ?: 75
+        val words = List(n+9) { Word("term$it","测量词条 $it") }
+        open(words)
+        SystemClock.sleep(450)
+        val latency = mutableListOf<Long>()
+        for (i in 0 until n+8) {
+            val gate = CountDownLatch(1)
+            var elapsed = 0L
+            main {
+                val input = edit()
+                input.setText("term$i")
+                val tree = surface.viewTreeObserver
+                var submitted = 0L
+                val handler = object : ViewTreeObserver.OnDrawListener {
+                    var sent = false
+                    override fun onDraw() {
+                        if (sent || submitted == 0L) return
+                        sent = true
+                        elapsed = SystemClock.elapsedRealtimeNanos() - submitted
+                        surface.post {
+                            if (tree.isAlive) tree.removeOnDrawListener(this)
+                            gate.countDown()
+                        }
+                    }
+                }
+                tree.addOnDrawListener(handler)
+                submitted = SystemClock.elapsedRealtimeNanos()
+                input.onEditorAction(EditorInfo.IME_ACTION_DONE)
+                assertEquals(i+1,vm.game!!.position.current)
+                assertSame(input,edit())
+            }
+            assertTrue(gate.await(3,TimeUnit.SECONDS))
+            if (i >= 8) latency.add(elapsed / 1000L)
+        }
+        barrier()
+        assertEquals((n+8).toLong(),testStore.dao.countAttempts())
+        val sorted = latency.sorted()
+        fun at(p: Double) = sorted[kotlin.math.ceil(n * p).toInt()-1]
+        Log.i("KryAppTest","submit to draw (us), n=$n median=${at(.5)} p95=${at(.95)} p99=${at(.99)} max=${sorted.last()}")
+    }
+}

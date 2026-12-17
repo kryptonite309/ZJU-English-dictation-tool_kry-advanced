@@ -1,0 +1,5 @@
+# Optional. Python 3.12, only to regenerate the shipped audio assets.
+numpy==2.2.6
+soundfile==0.13.1
+onnxruntime==1.23.2
+imageio-ffmpeg==0.6.0

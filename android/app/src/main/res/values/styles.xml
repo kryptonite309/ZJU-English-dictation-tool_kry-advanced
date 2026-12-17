@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">大英默写器</string>
+    <color name="paper">#F7F7F5</color>
+    <color name="ink">#18191B</color>
+    <style name="KryTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">@color/ink</item>
+        <item name="android:windowBackground">@color/paper</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+    <style name="KryDialogLight" parent="android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#25262B</item>
+    </style>
+    <style name="KryDialogDark" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#EFEFED</item>
+    </style>
+</resources>
