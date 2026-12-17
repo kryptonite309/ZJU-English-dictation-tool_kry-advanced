@@ -40,6 +40,140 @@ namespace EnglishDictationTool
             finally { SetKeyboardState(keys); }
         }
 
+        private static void Coverage()
+        {
+            RangeCsv("book2", "unit1-1", "tumour,肿瘤,\ncellular,细胞的,Cellular structure.\n"
+                + "see,看,I [[see]] it.；She [[sees]] it.\ncarry on,继续,\nknown,熟悉的,");
+            RangeCsv("book3", "unit6-2", "CELLULAR,细胞的,\ninsulin,胰岛素,\ncarry on,继续,Please [[carry on]].");
+            var speech = new PronunciationStore(root);
+            speech.Settings.enabled = false; speech.Save(speech.Settings);
+            var loader = new DataLoader(Path.Combine(root, "data"));
+            var notebooks = new NotebookStore(root);
+            var study = new StudyStore(root, loader, notebooks);
+            var engine = new GameEngine(loader, notebooks) { AnswerValidator = study.IsCorrect };
+            var ranges = new List<FreeBookRange> {
+                new FreeBookRange { book = "book2", units = new List<string>{"unit1-1"} },
+                new FreeBookRange { book = "book3", units = new List<string>{"unit6-2"} }
+            };
+            notebooks.Master(loader.LoadWordList("book2", ranges[0].units).Single(w => w.english == "known"));
+            var words = engine.RangeWords(ranges, "all", "sequential");
+            var expected = new[] { "tumour", "cellular", "see", "carry on", "insulin" };
+            Check(words.Select(DataLoader.WordKey).SequenceEqual(expected), "merge and exclude mastered before coverage");
+            foreach (var order in new[] { "sequential", "unit_random", "book_random" })
+            for (int mask = 1; mask < 8; mask++)
+            {
+                bool example = (mask & 1) != 0, dictation = (mask & 2) != 0, spelling = (mask & 4) != 0;
+                var preview = new FreeCoverage(words, example, dictation, spelling);
+                engine.StartRange(ranges, "all", order, example, dictation, spelling,
+                    new[]{"dictation", "example", "example"}, false, true);
+                var deck = engine.ExportState();
+                int fallback = mask == 1 ? 3 : 0;
+                Check(preview.Words == 5 && preview.Missing.Count == 3 && preview.Fallback == fallback
+                    && preview.Questions == deck.deck.Count && new HashSet<string>(deck.deck.Select(DataLoader.WordKey)).SetEquals(expected)
+                    && deck.modes.Count(m => m == "example") == (example ? 3 : 0)
+                    && deck.modes.Count(m => m == "dictation") == (dictation ? 5 : 0)
+                    && deck.modes.Count(m => m == "word") == (spelling ? 5 : fallback)
+                    && deck.examples.Where((q,i) => (q != null) != (deck.modes[i] == "example")).Count() == 0,
+                    "every eligible word, no duplicate fallback, matching forecast " + order + " " + mask);
+            }
+            engine.StartRange(ranges, "phrases_only", "sequential", true, false, false, null, false, true);
+            Check(engine.CurrentDeck.Count == 1 && engine.QuestionMode == "example",
+                "valid example on a duplicate in another book wins over spelling");
+            engine.StartRange(ranges, "all", "sequential", true, true, false, null, false, true);
+            engine.CoverMissingClozesBeforeOmittingDictation(i => false);
+            engine.RemoveRemainingMode("dictation");
+            Check(engine.CurrentDeck.Count == 6 && engine.ExportState().modes.Count(m => m == "word") == 3
+                && new HashSet<string>(engine.CurrentDeck.Select(DataLoader.WordKey)).SetEquals(expected),
+                "turning off speech on resume cannot remove words covered only by dictation");
+            var first = words[0];
+            notebooks.ToggleFavorite(first);
+            engine.StartFavorites("all", "sequential", true, false, false, null, false, true);
+            Check(engine.CurrentDeck.Count == 1 && engine.QuestionMode == "word" && engine.GetNextQuestion().Equals(first),
+                "favorites without a cloze still get a question");
+            notebooks.MoveToNotebook(first, Notebooks.Wrong);
+            Check(engine.StartProblemFreeMode(new[] {first}, true, false, false, null, false, true)
+                && engine.IsReviewMode && engine.GetNextQuestion().Equals(first) && engine.QuestionMode == "word",
+                "problem free practice includes words without clozes");
+            study.Settings.freeRanges = ranges;
+            study.Settings.freeBook = "book2"; study.Settings.freeUnits = ranges[0].units;
+            study.Settings.freeExample = true; study.Settings.freeDictation = study.Settings.freeSpelling = false;
+            study.Settings.freeQuestionOrder = "sequential";
+            study.Settings.freeRetryOnWrong = study.Settings.freeRetryAtEnd = true;
+            study.Settings.timerEnabled = false;
+            study.SaveSettings();
+            using (var main = new MainForm())
+            {
+                ShowOffscreen(main);
+                var free = Field<Form>(main, "freePracticeWindow");
+                free.StartPosition = FormStartPosition.Manual; free.Location = new Point(-30000,-30000);
+                free.ShowInTaskbar = false;
+                Call(main,"StartGame");
+                var active = Field<GameEngine>(main,"engine");
+                Check(active.CurrentDeck.Count == 6 && active.QuestionMode == "word" &&
+                    active.GetNextQuestion().english == "tumour", "fallback keeps the word in place");
+                Field<TextBox>(main,"inputLine").Text = "tu";
+                Call(main,"ToggleFreePause");
+                using (var form = Options(main))
+                {
+                    ShowOffscreen(form); form.SelectTab("自由练习"); Pump(300);
+                    var label = Field<Label>(main,"coverageSummary");
+                    var button = Field<Button>(main,"coveragePractice");
+                    Check(label.Text.Contains("5 词") && label.Text.Contains("6 题") && label.Text.Contains("自动")
+                        && button.Enabled && button.Text.Contains("3") && !label.Bounds.IntersectsWith(button.Bounds),
+                        "free settings show the next deck and separate catch-up action");
+                    Field<CheckBox>(main,"questionWord").Checked = true; Pump(225);
+                    Check(label.Text.Contains("8 题") && !label.Text.Contains("自动"), "mixed modes preview recalculates");
+                    Field<CheckBox>(main,"questionWord").Checked = false; Pump(225);
+                    Capture(form, "missing-cloze");
+                    button.PerformClick();
+                    Check(form.CoverageRequested,"open separate coverage drill");
+                }
+                Call(main,"RefreshAfterSettings"); Call(main,"StartCoveragePractice");
+                var regular = Field<PracticeStore>(main,"regularPractice");
+                var drill = Field<PracticeStore>(main,"practice");
+                Check(regular.Drills == drill && drill.Current.kind == "coverage"
+                    && OrderOf(active).SequenceEqual(new[]{"tumour","cellular","insulin"})
+                    && active.ExportState().modes.All(m => m == "word"), "only missing words in independent drill");
+                Answer(main, "a"); Pump(100);
+                Check(OrderOf(active).SequenceEqual(new[]{"cellular","insulin","tumour"})
+                    && active.CurrentIndex == 0 && drill.HasAttempt(2) && !drill.HasAttempt(0),
+                    "single letter is a wrong answer and returns at the tail");
+                Call(main,"ToggleFreePause");
+                free.Hide(); main.Close();
+            }
+            var restored = new PracticeStore(root);
+            Check(restored.Current.active && restored.Current.paused && restored.Current.input == "tu"
+                && restored.Current.engine.deck.Count == 6 && restored.Current.engine.currentIndex == 0 &&
+                restored.Drills.Current.paused && restored.Drills.Current.engine.deck.Count == 3
+                && restored.Drills.Current.engine.deck.Last().english == "tumour",
+                "restart restores both decks, original draft, feedback and retry order");
+            DailyCoverage();
+        }
+
+        private static void DailyCoverage()
+        {
+            var dir = Path.Combine(root, "daily");
+            Directory.CreateDirectory(Path.Combine(dir,"data/book-test"));
+            File.WriteAllText(Path.Combine(dir,"data/book-test/u1.csv"),
+                "english,chinese,examples\ninsulin,胰岛素,\n", new UTF8Encoding(false));
+            var loader = new DataLoader(Path.Combine(dir,"data"));
+            var study = new StudyStore(dir, loader, new NotebookStore(dir));
+            study.Settings.newExample = true;
+            study.Settings.newDictation = study.Settings.newSpelling = false;
+            study.SaveSettings();
+            var list = study.ExtractNew(new Dictionary<string,int>{{"book-test",1}},DateTime.Now);
+            for (int i=0; i<6 && list.phase == "preview"; i++) study.AdvancePreview();
+            Check(list.tasks.Count == 1 && list.tasks[0].mode == "spelling" && study.Progress(list).total == 2
+                && study.Progress(list).completed == 1, "daily cloze-only task never silently completes");
+            list.tasks[0].mode = "example"; // Legacy pending placeholder from an earlier version.
+            Check(study.SkipMissingExample() == null && study.CurrentTask().mode == "spelling" && list.history.Count == 0,
+                "pending blank task fixed without inventing a skipped or successful answer");
+            study.Submit("a",DateTime.Now);
+            Check(study.CurrentTask().replay && study.Progress(list).completed == 1, "daily miss is retried");
+            study.Submit("insulin", DateTime.Now);
+            Check(study.Progress(list).completed == 2 && !list.history.Any(t => t.skipped), "only real answer earns progress");
+        }
+
         private static void CrossBooks()
         {
             for (int u = 1; u <= 8; ++u)

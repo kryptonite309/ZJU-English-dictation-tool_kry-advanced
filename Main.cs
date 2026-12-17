@@ -225,10 +225,24 @@ namespace EnglishDictationTool
             return normalizedFallback;
         }
 
+        internal static string Definition(WordEntry word)
+        {
+            // A stray comma in three bundled rows shifted the translation
+            // into the example column. Do not rewrite the stored word or key.
+            string definition = word.chinese ?? string.Empty;
+            if (((definition == "etc." && (word.english == "cheat death / fate"
+                || word.english == "rise to prominence / fame / power"))
+                || (definition == "/meɪn/" && word.english == "Maine"))
+                && !string.IsNullOrEmpty(word.examples) && !word.examples.Contains("[[")
+                && Regex.IsMatch(word.examples, @"[\u4e00-\u9fff]"))
+                return word.examples;
+            return definition;
+        }
+
         public static string DisplayChinese(WordEntry word)
         {
             if (word == null) return string.Empty;
-            string chinese = word.chinese ?? string.Empty;
+            string chinese = Definition(word);
             if (IsPhrase(word.english)) return chinese;
             string part = Normalize(word.partOfSpeech);
             if (part.Length == 0) part = ExtractLeading(chinese);
@@ -361,6 +375,13 @@ namespace EnglishDictationTool
                 if (seen.Add(key)) result.Add(question);
             }
             return result;
+        }
+
+        // A task must survive for every eligible word even when its example
+        // column is empty, unmarked, or contains no usable cloze.
+        internal static bool NeedsSpelling(bool example, bool dictation, bool spelling, int clozes)
+        {
+            return example && !dictation && !spelling && clozes == 0;
         }
 
         public static ExampleQuestion First(WordEntry word)
@@ -1005,6 +1026,12 @@ namespace EnglishDictationTool
             bool example, bool dictation, bool spelling, IEnumerable<string> taskOrder,
             bool showFirstLetter, bool retryOnWrong)
         {
+            StartDeck(RangeWords(ranges, filterMode, orderMode), example, dictation, spelling,
+                taskOrder, showFirstLetter, retryOnWrong, false);
+        }
+
+        internal List<WordEntry> RangeWords(IEnumerable<FreeBookRange> ranges, string filterMode, string orderMode)
+        {
             var firstUnit = orderMode == "unit_random" ? new Dictionary<string, int>() : null;
             var words = DataLoader.MergeWordEntries(ReadRange(ranges, firstUnit));
             var deck = Filter(words, filterMode);
@@ -1022,7 +1049,7 @@ namespace EnglishDictationTool
                 deck = shuffled;
             }
             else if (orderMode == "book_random" || orderMode == "random") Shuffle(deck);
-            StartDeck(deck, example, dictation, spelling, taskOrder, showFirstLetter, retryOnWrong, false);
+            return deck;
         }
 
         private IEnumerable<WordEntry> ReadRange(IEnumerable<FreeBookRange> ranges,
@@ -1049,6 +1076,12 @@ namespace EnglishDictationTool
             bool dictation, bool spelling, IEnumerable<string> taskOrder,
             bool showFirstLetter, bool retryOnWrong, string folderId = null)
         {
+            StartDeck(FavoriteWords(filterMode, orderMode, folderId), example, dictation, spelling,
+                taskOrder, showFirstLetter, retryOnWrong, true);
+        }
+
+        internal List<WordEntry> FavoriteWords(string filterMode, string orderMode, string folderId)
+        {
             List<WordEntry> favorites = notebooks.GetFavoriteWords(folderId);
             HashSet<string> favoriteKeys = new HashSet<string>(favorites.Select(DataLoader.WordKey));
             List<WordEntry> vocabulary = new List<WordEntry>(favorites);
@@ -1072,7 +1105,7 @@ namespace EnglishDictationTool
                 }
             deck.AddRange(Filter(favorites.Where(x => seen.Add(DataLoader.WordKey(x))), filterMode, true));
             if (orderMode == "book_random" || orderMode == "random") Shuffle(deck);
-            StartDeck(deck, example, dictation, spelling, taskOrder, showFirstLetter, retryOnWrong, true);
+            return deck;
         }
 
         public bool StartTargeted(IEnumerable<WordEntry> words, string mode)
@@ -1088,20 +1121,25 @@ namespace EnglishDictationTool
             return true;
         }
 
-        private void StartDeck(List<WordEntry> deck, bool example, bool dictation,
+        internal void StartDeck(List<WordEntry> deck, bool example, bool dictation,
             bool spelling, IEnumerable<string> taskOrder, bool showFirstLetter,
             bool retryOnWrong, bool favoriteMode)
         {
             exampleDeck = new List<ExampleQuestion>();
             modeDeck = new List<string>();
             List<WordEntry> expanded = new List<WordEntry>();
+            var ordered = StudyStore.NormalizeTaskOrder(taskOrder);
             foreach (WordEntry word in deck)
             {
-                foreach (string mode in taskOrder ?? new[] { "example", "dictation", "spelling" })
+                foreach (string mode in ordered)
                 {
                     if (mode == "example" && example)
                     {
                         List<ExampleQuestion> questions = ExampleCloze.Questions(word);
+                        if (ExampleCloze.NeedsSpelling(example, dictation, spelling, questions.Count))
+                        {
+                            expanded.Add(word); exampleDeck.Add(null); modeDeck.Add("word");
+                        }
                         foreach (ExampleQuestion question in questions)
                         {
                             expanded.Add(word); exampleDeck.Add(question); modeDeck.Add("example");
@@ -1165,38 +1203,8 @@ namespace EnglishDictationTool
                 .Select(x => x.First()).ToList();
             if (source.Count == 0) return false;
             Shuffle(source);
-            List<WordEntry> expanded = new List<WordEntry>();
-            exampleDeck = new List<ExampleQuestion>();
-            modeDeck = new List<string>();
-            foreach (WordEntry word in source)
-            {
-                foreach (string mode in taskOrder ?? new[] { "example", "dictation", "spelling" })
-                {
-                    if (mode == "example" && example)
-                    {
-                        foreach (ExampleQuestion question in ExampleCloze.Questions(word))
-                        {
-                            expanded.Add(word); exampleDeck.Add(question); modeDeck.Add("example");
-                        }
-                    }
-                    else if (mode == "dictation" && dictation)
-                    {
-                        expanded.Add(word); exampleDeck.Add(null); modeDeck.Add("dictation");
-                    }
-                    else if (mode == "spelling" && spelling)
-                    {
-                        expanded.Add(word); exampleDeck.Add(null); modeDeck.Add("word");
-                    }
-                }
-            }
-            CurrentDeck = expanded;
-            CurrentIndex = 0;
-            QuestionMode = modeDeck.Count == 0 ? "word" : modeDeck[0];
-            ShowFirstLetter = showFirstLetter;
-            RetryOnWrong = retryOnWrong;
+            StartDeck(source, example, dictation, spelling, taskOrder, showFirstLetter, retryOnWrong, false);
             IsReviewMode = true;
-            IsFavoriteMode = false;
-            ClearExampleCache();
             return CurrentDeck.Count > 0;
         }
 
@@ -1358,6 +1366,24 @@ namespace EnglishDictationTool
             values.InsertRange(to - count + 1, block);
         }
 
+        // A paused cloze + dictation deck predates the current speech settings.
+        // Retain one unattempted prompt if disabling speech would remove a whole word.
+        internal void CoverMissingClozesBeforeOmittingDictation(Func<int, bool> attempted)
+        {
+            if (!modeDeck.Contains("example")) return;
+            var covered = new HashSet<string>();
+            for (int i = 0; i < CurrentDeck.Count; i++)
+                if (i < CurrentIndex || modeDeck[i] != "dictation" || attempted(i))
+                    covered.Add(DataLoader.WordKey(CurrentDeck[i]));
+            for (int i = CurrentIndex; i < CurrentDeck.Count; i++)
+            {
+                WordEntry word = CurrentDeck[i];
+                if (modeDeck[i] != "dictation" || !covered.Add(DataLoader.WordKey(word))) continue;
+                if (ExampleCloze.First(word) == null) modeDeck[i] = "word";
+            }
+            GetNextQuestion();
+        }
+
         public void RemoveRemainingMode(string mode)
         {
             for (int index = CurrentDeck.Count - 1; index >= CurrentIndex; index--)
@@ -1390,7 +1416,7 @@ namespace EnglishDictationTool
         public static string ChineseHint(WordEntry word)
         {
             if (word == null) return string.Empty;
-            string hint = ChineseHint(word.chinese);
+            string hint = ChineseHint(PartOfSpeech.Definition(word));
             string prefix = PartOfSpeech.DisplayPrefix(word);
             return prefix.Length == 0 || hint.Length == 0 ? hint : prefix + " " + hint;
         }
@@ -1503,6 +1529,7 @@ namespace EnglishDictationTool
         private readonly Label moduleLabel;
         public static string Module(string kind)
         {
+            if (kind == "coverage") return "缺例句补练";
             if (kind == "coach") return "拼写巩固";
             if (kind == "adaptive") return "智能复习";
             if (kind == "problem_free") return "错题自由模式";
@@ -1904,11 +1931,15 @@ namespace EnglishDictationTool
             FlowLayoutPanel answerColumn = SettingsColumn();
             settingsPanel.Controls.Add(selectionColumn);
             settingsPanel.Controls.Add(answerColumn);
+            Panel coverage = null;
             settingsPanel.Resize += delegate
             {
                 int w = Math.Max(300, (settingsPanel.Width - 20) / 2);
-                selectionColumn.SetBounds(0, 0, w, settingsPanel.Height);
-                answerColumn.SetBounds(w + 20, 0, w, settingsPanel.Height);
+                int top = coverage == null ? 0 : coverage.Height;
+                if (coverage != null) coverage.SetBounds(0, 0, settingsPanel.ClientSize.Width, top);
+                int height = Math.Max(1, settingsPanel.Height - top);
+                selectionColumn.SetBounds(0, top, w, height);
+                answerColumn.SetBounds(w + 20, top, w, height);
                 foreach (var column in new[] { selectionColumn, answerColumn })
                     foreach (Control item in column.Controls)
                         if (!item.AutoSize) item.Width = w - item.Margin.Horizontal;
@@ -2007,6 +2038,12 @@ namespace EnglishDictationTool
                 if (owner != null) owner.RequestReview();
             };
             answerColumn.Controls.Add(reviewButton);
+            coverage = BuildCoveragePanel();
+            settingsPanel.Controls.Add(coverage);
+            settingsPanel.Height = coverage.Height + Math.Max(560,
+                Math.Max(selectionColumn.Controls.Cast<Control>().Where(c => !favoriteOptions.Contains(c))
+                    .Sum(c => c.Height + c.Margin.Vertical),
+                    answerColumn.Controls.Cast<Control>().Sum(c => c.Height + c.Margin.Vertical)));
 
             Button masterButton = MakeButton("斩当前单词 → 已掌握");
             masterButton.Text = "斩当前词";
@@ -2234,7 +2271,7 @@ namespace EnglishDictationTool
 
         private void ShowSettingsPage(string page)
         {
-            bool review;
+            bool review, coverage;
             Form owner = freePracticeWindow != null && freePracticeWindow.Visible && freePracticeWindow.ContainsFocus
                 ? (Form)freePracticeWindow : this;
             using (StudySettingsForm form = new StudySettingsForm(study, notebooks, loader,
@@ -2246,9 +2283,11 @@ namespace EnglishDictationTool
                 try { form.ShowDialog(owner); }
                 finally { form.DetachFreeSettings(); }
                 review = form.ReviewRequested;
+                coverage = form.CoverageRequested;
             }
             RefreshAfterSettings();
-            if (review) StartReview();
+            if (coverage) StartCoveragePractice();
+            else if (review) StartReview();
             else if (owner == freePracticeWindow && !freePaused && freeFeedback == null
                 && freeHistoryIndex < 0 && inputLine.CanFocus) inputLine.Focus();
         }
@@ -2820,22 +2859,11 @@ namespace EnglishDictationTool
             freeDictationTemporarilyDisabled = false;
             if (!EnsureDictationAvailable("free", true)) return;
 
-            string filterMode = contentWords.Checked ? "words_only" :
-                contentPhrases.Checked ? "phrases_only" : "all";
-            string orderMode = orderUnitRandom.Checked ? "unit_random"
-                : orderRandom.Checked ? "book_random" : "sequential";
             CollectFreeSettingsControls(study.Settings, true);
             study.SaveSettings();
-            if (favorites)
-                engine.StartFavorites(filterMode, orderMode, questionExample.Checked,
-                    questionDictation.Checked && !freeDictationTemporarilyDisabled, questionWord.Checked,
-                    study.Settings.freeTaskOrder, showFirstLetter.Checked, study.Settings.freeRetryOnWrong,
-                    study.Settings.freeFavoriteFolderId);
-            else
-                engine.StartRange(study.Settings.freeRanges, filterMode, orderMode,
-                    questionExample.Checked, questionDictation.Checked && !freeDictationTemporarilyDisabled,
-                    questionWord.Checked,
-                    study.Settings.freeTaskOrder, showFirstLetter.Checked, study.Settings.freeRetryOnWrong);
+            engine.StartDeck(SelectedFreeWords(study.Settings, true), questionExample.Checked,
+                questionDictation.Checked && !freeDictationTemporarilyDisabled, questionWord.Checked,
+                study.Settings.freeTaskOrder, showFirstLetter.Checked, study.Settings.freeRetryOnWrong, favorites);
 
             if (engine.CurrentDeck.Count == 0)
             {
@@ -2892,7 +2920,7 @@ namespace EnglishDictationTool
                 ? "Windows 暂无可用的英语语音。选择" + confirm + "打开系统语音设置。"
                 : "单词朗读已关闭。选择" + confirm + "打开设置，在「单词朗读」中启用朗读。";
             if (hasAlternative)
-                message += free ? "\n选择“否”跳过这轮剩余的听写题。" : "\n选择“否”在本次运行中关闭该模块的听写。";
+                message += free ? "\n选择“否”关闭本轮听写。只剩例句填空时，缺例句的词改练拼写。" : "\n选择“否”在本次运行中关闭该模块的听写。";
             else
                 message += resuming ? "\n这轮只有听写题。恢复语音后可以从原题继续。"
                     : "\n当前只启用了听写。也可返回设置，启用其他题型。";
@@ -3119,8 +3147,9 @@ namespace EnglishDictationTool
             get
             {
                 var session = practice.Current;
-                return practice == regularPractice && session != null && session.active
-                    && (string.IsNullOrEmpty(session.kind) || session.kind == "free" || session.kind == "favorites");
+                return session != null && session.active && (session.kind == "coverage"
+                    || (practice == regularPractice && (string.IsNullOrEmpty(session.kind)
+                        || session.kind == "free" || session.kind == "favorites")));
             }
         }
 
@@ -3630,6 +3659,7 @@ namespace EnglishDictationTool
         private void ResumeFreeDeck(bool omitDictation)
         {
             int before = engine.CurrentIndex;
+            if (omitDictation) engine.CoverMissingClozesBeforeOmittingDictation(practice.HasAttempt);
             bool removed = omitDictation && engine.QuestionMode == "dictation";
             if (omitDictation) practice.RemoveRemainingMode(engine, "dictation");
             WordEntry next = engine.GetNextQuestion();
@@ -3732,6 +3762,7 @@ namespace EnglishDictationTool
                 + "• " + ShortcutText((Keys)keys.pauseKey) + " 暂停或继续，" + ShortcutText((Keys)keys.undoKey)
                 + " 撤销，" + ShortcutText((Keys)keys.favoriteKey) + " 收藏，"
                 + ShortcutText((Keys)keys.previousPageKey) + " / " + ShortcutText((Keys)keys.nextPageKey) + " 回看和返回。\n"
+                + "• 只选例句时，缺少有效填空的词自动改为拼写。点「只补缺例句词」可单独补练，不中断自由练习。\n"
                 + "• 设置 → 自由练习 → 答错后，可选立即重练、列表末尾重练或不再重练。保存后从下次作答生效。\n"
                 + "• 自由练习中输入 /skip 跳过，/master 标记已掌握，/review 进入错题自由模式。\n"
                 + "• /clear 清空画面，/clc 经确认并备份后清空错题本。\n"

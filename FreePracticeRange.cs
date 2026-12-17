@@ -77,8 +77,160 @@ namespace EnglishDictationTool
         }
     }
 
+    // The preview and the deck use the same merged, filtered words. Count
+    // words and questions separately: one word can have several valid blanks.
+    internal sealed class FreeCoverage
+    {
+        internal readonly List<WordEntry> Missing = new List<WordEntry>();
+        internal int Words, Questions, Fallback;
+
+        internal FreeCoverage(IEnumerable<WordEntry> words, bool example, bool dictation, bool spelling)
+        {
+            foreach (var word in words)
+            {
+                int count = ExampleCloze.Questions(word).Count;
+                if (count == 0) Missing.Add(word);
+                if (!example && !dictation && !spelling) continue;
+                Words++;
+                if (example) Questions += count;
+                if (dictation) Questions++;
+                if (spelling) Questions++;
+                if (ExampleCloze.NeedsSpelling(example, dictation, spelling, count))
+                {
+                    Fallback++;
+                    Questions++;
+                }
+            }
+        }
+    }
+
     internal sealed partial class MainForm
     {
+        private Label coverageSummary;
+        private Button coveragePractice;
+        private Timer coverageDelay;
+
+        private Panel BuildCoveragePanel()
+        {
+            var panel = new Panel { Height = Math.Max(70, Theme.UiFont.Height * 2 + 24),
+                BackColor = ModernUI.Card, Margin = Padding.Empty };
+            coverageSummary = MakeLabel("");
+            coverageSummary.AccessibleName = "自由练习覆盖情况";
+            coverageSummary.TextAlign = ContentAlignment.MiddleLeft;
+            coverageSummary.AutoEllipsis = true;
+            coveragePractice = MakeButton("只补缺例句词");
+            coveragePractice.Enabled = false;
+            coveragePractice.AccessibleName = "保存设置并单独拼写没有有效填空的词";
+            ((ModernButton)coveragePractice).AllowKeyboard();
+            coveragePractice.Click += delegate
+            {
+                var form = settingsPanel.FindForm() as StudySettingsForm;
+                if (form != null) form.RequestCoverage();
+            };
+            freeFavoriteTip.SetToolTip(coveragePractice,
+                "保存设置，单独拼写所选范围中没有有效填空的词。当前自由练习和草稿会保留。");
+            panel.Controls.Add(coverageSummary);
+            panel.Controls.Add(coveragePractice);
+            panel.Layout += delegate
+            {
+                int right = Math.Max(0, panel.ClientSize.Width - 3);
+                int width = Math.Min(Math.Max(188, Theme.UiFont.Height * 10), right / 3);
+                coveragePractice.SetBounds(right - width, 7, width, panel.Height - 14);
+                coverageSummary.SetBounds(3, 0, Math.Max(1, right - width - 16), panel.Height);
+            };
+            coverageDelay = new Timer { Interval = 125 };
+            coverageDelay.Tick += delegate { coverageDelay.Stop(); RefreshCoverage(); };
+            panel.VisibleChanged += delegate { QueueCoverage(); };
+            panel.Disposed += delegate { coverageDelay.Dispose(); };
+            freeSource.SelectedIndexChanged += delegate { QueueCoverage(); };
+            freeFavoriteFolder.SelectedIndexChanged += delegate { QueueCoverage(); };
+            foreach (var radio in new[] { contentAll, contentWords, contentPhrases })
+                radio.CheckedChanged += delegate { if (radio.Checked) QueueCoverage(); };
+            foreach (var check in new[] { questionExample, questionDictation, questionWord })
+                check.CheckedChanged += delegate { QueueCoverage(); };
+            return panel;
+        }
+
+        private void QueueCoverage()
+        {
+            if (coverageDelay == null || settingsPanel.IsDisposed || settingsPanel.Disposing) return;
+            coverageDelay.Stop();
+            if (settingsPanel.Parent == null || !settingsPanel.Visible) return;
+            coveragePractice.Enabled = false;
+            coverageSummary.Text = "正在核对练习范围…";
+            coverageDelay.Start();
+        }
+
+        private List<WordEntry> SelectedFreeWords(StudySettings options, bool shuffle)
+        {
+            string order = shuffle ? options.freeQuestionOrder : "sequential";
+            return options.freeSource == "favorites"
+                ? engine.FavoriteWords(options.freeContentMode, order, options.freeFavoriteFolderId)
+                : engine.RangeWords(options.freeRanges, options.freeContentMode, order);
+        }
+
+        private void RefreshCoverage()
+        {
+            if (settingsPanel.Parent == null || !settingsPanel.Visible) return;
+            var draft = new StudySettings();
+            CollectFreeSettingsControls(draft, true);
+            coveragePractice.Enabled = false;
+            try
+            {
+                var preview = new FreeCoverage(SelectedFreeWords(draft, false),
+                    draft.freeExample, draft.freeDictation, draft.freeSpelling);
+                bool active = regularPractice.Current != null && regularPractice.Current.active;
+                string headline = (active ? "下轮覆盖 " : "覆盖 ") + preview.Words + " 词 · " + preview.Questions + " 题";
+                string note = preview.Fallback > 0 ? "缺有效填空 " + preview.Fallback + " 词，自动改为拼写"
+                    : preview.Missing.Count > 0 ? "缺有效填空 " + preview.Missing.Count + " 词，已由其他题型覆盖"
+                    : "全部词条均有可用填空";
+                if (preview.Words == 0) note = !draft.freeExample && !draft.freeDictation && !draft.freeSpelling
+                    ? "请选择至少一种题型" : "请检查练习范围、内容和已掌握状态";
+                coverageSummary.Text = headline + "\n" + note;
+                freeFavoriteTip.SetToolTip(coverageSummary, draft.freeSource == "favorites"
+                    ? "按所选收藏夹和内容筛选，合并重复词条。"
+                    : "按所选单元和内容筛选，合并重复词条并排除已掌握词。");
+                coveragePractice.Text = preview.Missing.Count > 0
+                    ? "只补缺例句词 (" + preview.Missing.Count + ")" : "只补缺例句词";
+                coveragePractice.Enabled = preview.Words > 0 && preview.Missing.Count > 0;
+            }
+            catch (Exception ex)
+            {
+                if (!(ex is System.IO.IOException || ex is UnauthorizedAccessException ||
+                    ex is System.IO.InvalidDataException || ex is ArgumentException)) throw;
+                coverageSummary.Text = "词书读取失败，请检查词库文件。";
+                coveragePractice.Text = "只补缺例句词";
+            }
+        }
+
+        private void StartCoveragePractice()
+        {
+            var drill = regularPractice.Drills;
+            if (drill.Current != null && drill.Current.active)
+            {
+                if (MessageBox.Show(this, "当前有未完成的" + FreePracticeForm.Module(drill.Current.kind)
+                    + "，已保留原进度。是否先继续该专项练习？", "已有专项练习",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+                {
+                    SelectPractice(drill);
+                    ShowPracticeWindow();
+                }
+                return;
+            }
+            var options = study.Settings;
+            var words = SelectedFreeWords(options, true).Where(w => ExampleCloze.First(w) == null).ToList();
+            if (words.Count == 0)
+            {
+                ShowDarkDialog("没有需要补练的词", "当前范围内的词都有可用填空。", false);
+                return;
+            }
+            SelectPractice(drill);
+            ClearFreeSummary();
+            engine.StartDeck(words, false, false, true, null, options.freeShowFirstLetter,
+                options.freeRetryOnWrong, options.freeSource == "favorites");
+            BeginPreparedDeck("coverage");
+        }
+
         private List<FreeBookChoice> freeBooks = new List<FreeBookChoice>();
         private ListBox bookList;
         private CheckedListBox unitList;
@@ -290,6 +442,7 @@ namespace EnglishDictationTool
             bool multi = freeBooks.Count > 1;
             bool all = book != null && book.Units.Count > 0 && book.Selected.Count == book.Units.Count;
             rangeSummary.Text = FreeRangeSummary();
+            QueueCoverage();
             bool active = regularPractice.Current != null && regularPractice.Current.active;
             rangeHint.Text = active ? "新范围下轮生效，Shift 可连选"
                 : rangeAnchor != null ? (rangeAnchor.Selected.Contains(rangeAnchor.Units[anchorUnit])

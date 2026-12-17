@@ -24,6 +24,7 @@ namespace EnglishDictationTool
         private Label voiceHint;
         private SettingsFold typeFold, archiveFold;
         internal bool ReviewRequested { get; private set; }
+        internal bool CoverageRequested { get; private set; }
         internal event Action<string, string> BookChanged;
         internal event Action ClearWrongRequested;
         private readonly PronunciationStore pronunciation;
@@ -196,6 +197,11 @@ namespace EnglishDictationTool
                 tabs.SelectedTab = page;
                 PageChanged();
             }
+        }
+
+        internal void RequestCoverage()
+        {
+            if (SaveSettings()) CoverageRequested = true;
         }
 
         internal void RequestReview()
