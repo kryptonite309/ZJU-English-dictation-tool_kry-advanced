@@ -44,6 +44,9 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    // The locally installed APK is compared byte-for-byte across clean builds.
+    // Play's encrypted dependency metadata would randomize its signing block.
+    dependenciesInfo { includeInApk = false }
     androidResources.noCompress += listOf("ogg", "kry")
     testOptions.animationsDisabled = true
     lint {

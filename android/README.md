@@ -6,7 +6,7 @@
 
 - 首页点「试做两题」进入演示。先试填 `overeats`，再用自己的写法完成词组。演示不会产生作答记录或真实收藏。
 - 新词按计划先预览，再按设定顺序出题。首页的继续按钮会回到最近未完成的一轮，每个模块仍可单独继续。
-- 进入「自由练习 → 跨书选择范围」。清空后点「连续选择」，点 `book2 · unit8-1`，切到 `book3` 点 `unit1-2`，再点「完成」。未排除已掌握且没有其他过滤时，四个单元为 182 词。
+- 进入「自由练习 → 跨书选择范围」。点「清空全部」和「连续选择」，点 `book2 · unit8-1`，切到 `book3` 点 `unit1-2`，再点「确定范围」。未排除已掌握且没有其他过滤时，四个单元为 182 词。
 - 空回车给提示，有文字才判题。答对直接进入下一题。答错先查看自己的答案和差异，再按回车确认。自由练习默认把原题排到末尾，也可以立即重练或只练一次。
 - 点左上角暂停，右上角可以撤销、收藏或提前结算。跳过与「斩」是单独的操作，字母 `a` 始终作为文本处理。只有手工指定才会进入已掌握。
 - 统计使用本机 04:01 分日。同一天答对同一词仅计一次，订正也计入目标。首答正确率只看实际作答的每道题的第一次提交。
@@ -43,7 +43,7 @@ adb -s emulator-5554 shell am instrument -w io.github.kryptonite309.kry.debug.te
 
 将示例序号换成 `adb devices` 里自己的测试模拟器。完整音频逐段解码在 `am instrument -w` 后增加 `-e allVoices true -e class io.github.kryptonite309.kry.SpeechPackTest`。测量连续千题到界面绘制耗时则加 `-e uiSamples 1000 -e class io.github.kryptonite309.kry.KryAppTest#uiSubmissionToFollowingDraw`，读取 `KryAppTest` 日志。上述计时不等于屏幕物理出光或扬声器物理发声时间。
 
-发布配置为 R8 代码与资源压缩。通过环境变量 `KRY_SIGNING_FILE` 和 `KRY_SIGNING_PASS` 指定 PKCS12 签名文件及口令，别名 `kry-android`。未指定时仅产生未签名的 release 包。签名私钥不属于源码，使用另一把私钥无法覆盖已签名安装。
+发布配置为 R8 代码与资源压缩。本地 APK 省去面向 Google Play 的加密依赖元数据，以便在相同工具链、依赖和签名下比对两次构建的文件哈希。见 [Android 构建依赖说明](https://developer.android.com/build/dependencies#dependency-info)。通过环境变量 `KRY_SIGNING_FILE` 和 `KRY_SIGNING_PASS` 指定 PKCS12 签名文件及口令，别名 `kry-android`。未指定时仅产生未签名的 release 包。签名私钥不属于源码，使用另一把私钥无法覆盖已签名安装。
 
 ```powershell
 .\gradlew.bat --no-build-cache :app:assembleRelease
