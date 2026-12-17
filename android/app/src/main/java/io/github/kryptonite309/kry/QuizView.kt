@@ -39,6 +39,7 @@ class QuizView(val activity: KryActivity, private val root: Stack, val game: Gam
     private lateinit var actions: Stack
     private lateinit var hint: Icon
     private lateinit var viewport: ScrollView
+    internal val questionArea: View get() = viewport
     private var closed = false
     val compactLayout = a.short || a.o.compact || a.resources.configuration.screenHeightDp < 680
     private var sentence: TextView? = null
@@ -205,6 +206,7 @@ class QuizView(val activity: KryActivity, private val root: Stack, val game: Gam
             }
             doAfterTextChanged {
                 if (!binding && !closed && !g.position.feedback && !g.position.done) {
+                    dismissMastery()
                     g.position = g.position.writing(it.toString())
                     cancelDraft()
                     a.ui.postDelayed(saveText,180)
@@ -244,6 +246,7 @@ class QuizView(val activity: KryActivity, private val root: Stack, val game: Gam
     }
     private fun reveal() {
         if (!enabled() || g.position.feedback) return
+        dismissMastery()
         val card = g.position.card(g.deck)
         val next = g.position.reveal(a.o.initial,card.mode)
         if (next.hint == g.position.hint) { a.tip("请输入答案，或点「跳过」"); return }
@@ -253,6 +256,7 @@ class QuizView(val activity: KryActivity, private val root: Stack, val game: Gam
     }
     private fun listen() {
         if (!enabled()) return
+        dismissMastery()
         val card = g.position.card(g.deck)
         if (card.mode == Mode.CLOZE && !g.position.feedback) {
             a.tip("例句填空可先查看提示")
@@ -347,6 +351,7 @@ class QuizView(val activity: KryActivity, private val root: Stack, val game: Gam
             add(card.word.term)
             for (i in 0 until minOf(pos.pending.size,10)) add(deck.words[deck.tasks[pos.pending[i]].word].term)
         }
+        if (!pos.feedback) a.masteryLayer.prepare(card.word.term)
         a.speech.prepare(upcoming,opt.british)
         if (!pos.feedback && (card.mode == Mode.LISTEN || preview && opt.autoPreview)) a.play(card.word.term)
     }
@@ -412,8 +417,11 @@ class QuizView(val activity: KryActivity, private val root: Stack, val game: Gam
                 g.streak = 0
             }
         }
-        mastery.clear()
-        if (mode == Move.MASTER) haptic(true)
+        dismissMastery()
+        if (mode == Move.MASTER) {
+            a.masteryLayer.play(card.word.term)
+            haptic(true)
+        }
         if (after.done) a.finishReport(g.run.id) else {
             bind()
             if (mode == Move.MASTER) mastery.celebrate(card.word.term)
@@ -452,13 +460,34 @@ class QuizView(val activity: KryActivity, private val root: Stack, val game: Gam
         a.speech.stop()
         val id = g.run.id
         vm.checkpoint(true)
-        vm.work("正在撤销", { atomic { undo(id); Pair(resume(id),overview()) } }) { result ->
-            vm.dashboard = result.second
-            vm.game = Game(result.first)
+        vm.work("正在撤销", {
+            atomic {
+                val wasMaster = dao.lastUndo(id)?.action == Move.MASTER.name
+                undo(id)
+                val restored = resume(id)
+                Triple(restored, overview(), wasMaster)
+            }
+        }) { (restored, dashboard, wasMaster) ->
+            vm.dashboard = dashboard
+            vm.game = Game(restored)
             vm.lastGoal = false
             render()
-            tip("已恢复上一步及原答案")
+            if (wasMaster) quiz?.restoreMastery() else {
+                masteryLayer.dismiss()
+                tip("已恢复上一步及原答案")
+            }
         }
+    }
+
+    internal fun restoreMastery() {
+        val word = g.position.card(g.deck).word.term
+        a.masteryLayer.play(word, undo = true)
+        mastery.celebrate(word, restored = true)
+    }
+
+    private fun dismissMastery() {
+        mastery.clear()
+        a.masteryLayer.dismiss()
     }
     fun problem(note: String) {
         if (!enabled() || g.position.feedback || g.position.card(g.deck).mode != Mode.LISTEN || body.findViewWithTag<View>("audioProblem") != null) return
@@ -473,6 +502,7 @@ class QuizView(val activity: KryActivity, private val root: Stack, val game: Gam
     }
     private fun menu() {
         if (!enabled()) return
+        dismissMastery()
         val pos = g.position
         val card = pos.card(g.deck)
         val choices = linkedMapOf<String,()->Unit>()

@@ -162,6 +162,108 @@ class KryAppTest {
         assertEquals(0,restored.active)
     }
 
+    @Test fun elevenBladesPartitionTheLettersAndPreserveHoles() {
+        val clip = android.graphics.Region(-500, -220, 500, 220)
+        fun area(paths: List<SlicedWord.Piece>): Int {
+            val all = android.graphics.Region()
+            for (piece in paths) {
+                val region = android.graphics.Region()
+                region.setPath(piece.path, clip)
+                all.op(region, android.graphics.Region.Op.UNION)
+            }
+            val scan = android.graphics.RegionIterator(all)
+            val rect = android.graphics.Rect()
+            var pixels = 0
+            while (scan.next(rect)) pixels += rect.width() * rect.height()
+            return pixels
+        }
+        for (term in listOf("a", "consequently", "tumour", "in the course of something", "g".repeat(130))) {
+            val word = SlicedWord(term)
+            val stages = kotlinx.coroutines.runBlocking { word.slice(android.graphics.Path(word.full.path)) }
+            assertEquals(11, word.cuts.size)
+            assertEquals(12, stages.size)
+            assertTrue(word.width <= 711 && word.height <= 143)
+            val initial = area(stages.first())
+            assertTrue(initial > 0)
+            assertTrue(stages.last().size > 5)
+            for (stage in stages) {
+                assertTrue("cut changed glyph area for $term", kotlin.math.abs(area(stage) - initial) < initial * .04f + 8)
+            }
+        }
+    }
+
+    @Test fun slashUndoAndTypingShareOneNonBlockingLayer() {
+        open(listOf(Word("consequently","因此"),Word("tumour","肿瘤"),Word("rain","雨")))
+        instrumentation.waitForIdleSync()
+        val moving = android.animation.ValueAnimator.areAnimatorsEnabled()
+        main {
+            val field = edit()
+            field.setText("con")
+            hit("斩")
+            assertEquals(moving, masteryLayer.isShown)
+            assertFalse(masteryLayer.isClickable)
+            assertFalse(masteryLayer.isFocusable)
+            assertSame(field,edit())
+        }
+        if (moving) await { masteryLayer.displayed > 0f }
+        // ActivityScenario can wait for the entire animation before returning
+        // to the test thread. Check the real draw and type on the next UI turn.
+        val frame = CountDownLatch(1)
+        var draftAtRestore: String? = null
+        var playingAtEdit = false
+        main {
+            if (moving) masteryLayer.viewTreeObserver.addOnDrawListener(object : ViewTreeObserver.OnDrawListener {
+                var scheduled = false
+                override fun onDraw() {
+                    if (scheduled || !masteryLayer.isShown || !masteryLayer.restoring) return
+                    scheduled = true
+                    masteryLayer.post {
+                        masteryLayer.viewTreeObserver.removeOnDrawListener(this)
+                        playingAtEdit = masteryLayer.restoring
+                        draftAtRestore = edit().text.toString()
+                        edit().setText("conse")
+                        frame.countDown()
+                    }
+                }
+            })
+            hit("撤销上一步")
+        }
+        if (moving) {
+            assertTrue("no reassembly frame", frame.await(6, TimeUnit.SECONDS))
+            assertTrue("reassembly must still be playing", playingAtEdit)
+            assertEquals("con",draftAtRestore)
+        }
+        await { vm.busy == null && vm.game?.position?.current == 0 && quiz != null }
+        main {
+            assertTrue(children(surface).filterIsInstance<MasteryRibbon>().single().contentDescription
+                .toString().startsWith("已还原"))
+            if (!moving) {
+                assertEquals("con",edit().text.toString())
+                edit().setText("conse")
+            }
+            assertFalse(masteryLayer.isShown)
+            assertEquals("conse",vm.game!!.position.draft)
+            assertTrue(edit().isFocused)
+        }
+        barrier()
+        assertNull(testStore.dao.mark("consequently"))
+    }
+
+    @Test fun ordinaryAnswerUndoDoesNotPlayAWordReassembly() {
+        open(listOf(Word("apple","苹果"),Word("rain","雨")))
+        main {
+            edit().setText("apple")
+            enterHardware()
+        }
+        barrier()
+        main { hit("撤销上一步") }
+        await { vm.busy == null && vm.game?.position?.current == 0 && quiz != null }
+        main {
+            assertFalse(masteryLayer.isShown)
+            assertEquals("apple",edit().text.toString())
+        }
+    }
+
     @Test fun masteryDoesNotAskOrStealInputAndDoubleTapIsSafe() {
         open(listOf(Word("apple","苹果"), Word("book","书"), Word("rain","雨")))
         var old = ""
@@ -218,6 +320,8 @@ class KryAppTest {
         await { route.page == Page.GAME && quiz != null && vm.busy == null }
         main {
             assertEquals(id,vm.game!!.run.id)
+            assertTrue(children(surface).filterIsInstance<MasteryRibbon>().single()
+                .contentDescription.toString().startsWith("已还原"))
             assertEquals("ap",edit().text.toString())
             assertEquals(0, vm.game!!.position.current)
             assertEquals(0, vm.game!!.undoCount)

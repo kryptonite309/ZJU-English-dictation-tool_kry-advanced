@@ -1,24 +1,24 @@
 # 大英默写器 KRY 增强版
 
-**Windows v2.2.0 · Android v1.1.0**　支持离线学习、跨书选单元和错题循环。日常练习、判题和统计在本机完成。基于 [Lucent-Snow 的 ZJU 大英默写器](https://github.com/Lucent-Snow/ZJU-English-dictation-tool) 开发，与原项目没有官方关联。
+**Windows v2.2.2 · Android v1.1.1**　支持离线学习、跨书选单元和错题循环。日常练习、判题和统计在本机完成。基于 [Lucent-Snow 的 ZJU 大英默写器](https://github.com/Lucent-Snow/ZJU-English-dictation-tool) 开发，与原项目没有官方关联。
 
-当前 Windows 源码为 v2.2.2，下方下载链接仍对应已发布的 v2.2.0。每日学习和自由练习默认按 Alt + J 斩词，按 Ctrl + Z 撤销。支持硬件加速的设备会跟随屏幕刷新绘制连斩与拼合，保存进度时动画也能继续。输入下一题会立即收起动效。想保留静态反馈，可打开「设置 → 每日计划 → 计时与动效 → 减少动效」。
+**两端都能连斩和还原。** 斩词时，11 道刀光沿字母轮廓把单词切成碎片。中途撤销，碎片就从当前画面往回拼。下一题已经可以输入，打字会立即收起动画。
 
 ## 下载
 
 | 使用场景 | 下载 | 安装方法 |
 | --- | --- | --- |
-| Windows x64 首次安装 | [完整包](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.2.0/ZJU-English-dictation-tool_kry-advanced-v2.2.0-full.zip) | 全部解压到新文件夹，运行 `main.exe` |
-| Windows 已有进度 | [升级包](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.2.0/ZJU-English-dictation-tool_kry-advanced-v2.2.0-upgrade.zip) | 退出程序并备份原目录，按[升级说明](#升级和保护记录)替换程序 |
-| Android 8.0 及以上 | [手机版 APK](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.2.0/KRY-Dictation-Android-v1.1.0.apk) | 直接安装，同签名旧版可覆盖升级，先导出完整备份 |
+| Windows x64 首次安装 | [完整包](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.2.2/ZJU-English-dictation-tool_kry-advanced-v2.2.2-full.zip) | 全部解压到新文件夹，运行 `main.exe` |
+| Windows 已有进度 | [升级包](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.2.2/ZJU-English-dictation-tool_kry-advanced-v2.2.2-upgrade.zip) | 退出程序并备份原目录，按[升级说明](#升级和保护记录)替换程序 |
+| Android 8.0 及以上 | [手机版 APK](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.2.2/KRY-Dictation-Android-v1.1.1.apk) | 直接安装，同签名旧版可覆盖升级，先导出完整备份 |
 
-[联合发布页](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/tag/v2.2.0) · [安装包校验值](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.2.0/SHA256SUMS.txt) · [新版指南](RELEASE_NOTES_v2.2.0.md) · [手机版使用与备份](android/README.md)
+[联合发布页](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/tag/v2.2.2) · [安装包校验值](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.2.2/SHA256SUMS.txt) · [新版指南](RELEASE_NOTES_v2.2.2.md) · [手机版使用与备份](android/README.md)
 
 ## 新版先试这三处
 
 **离线朗读**　两个平台都内置了美音 Heart 和英音 Emma。Windows 进入「设置 → 单词朗读」试听 `consequently`，可调语速和音量。自动模式优先使用美音，之前指定的系统音色会保留。Android 不申请联网权限，两端分别保存学习进度。
 
-**斩词与撤销**　点击「斩」把当前词移入已掌握，接着练习下一词。Windows 默认按 Alt + J 斩词，Ctrl + Z 撤销。Android 点右上角的撤销箭头，斩掉最后一个词后可在当前结算页点「撤销这次斩」。手动掌握不会增加答对数。
+**斩词与撤销**　点击「斩」把当前词移入已掌握，接着练习下一词。Windows 默认按 Alt + J 斩词，Ctrl + Z 撤销。Android 点右上角的撤销箭头，斩掉最后一个词后可在当前结算页点「撤销这次斩」。手动掌握不会增加答对数。Windows 可在「设置 → 每日计划 → 计时与动效」打开「减少动效」。安卓跟随系统动画设置，关闭系统动画时保留静态提示。
 
 **自由练习**　首页选「自由练习」，点「练习设置」。按 **Ctrl + Enter** 或点「保存并开始」直接答第一题。有未完成题单时先核对已答题数和正确率。点「结算并开始」才会结束旧题单，未答题不计错。按 Esc 返回设置，刚才的勾选会保留。按 **Ctrl + S** 或点「仅保存」只保存选项。用 `main.exe --free-settings` 可以直达设置。
 

@@ -247,6 +247,7 @@ fun KryActivity.report(c: Stack) = with(c) {
                     vm.dashboard = dashboard
                     vm.history = null
                     startGame(game)
+                    quiz?.restoreMastery()
                 }
             }
         }

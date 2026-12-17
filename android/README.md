@@ -1,8 +1,8 @@
-# 大英默写器 KRY 增强版 · Android 1.1.0
+# 大英默写器 KRY 增强版 · Android 1.1.1
 
 原生 Kotlin 和 Android Views，最低 Android 8.0（API 26），目标 API 36。手机和平板使用同一个 APK。Android 端独立保存，程序不申请联网权限，不读取 Windows 存档。系统文件选择器可自行选择本机目录。
 
-[下载签名 APK](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.2.0/KRY-Dictation-Android-v1.1.0.apk) · [核对 SHA-256](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.2.0/SHA256SUMS.txt) · [双端更新说明](../RELEASE_NOTES_v2.2.0.md)
+[下载签名 APK](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.2.2/KRY-Dictation-Android-v1.1.1.apk) · [核对 SHA-256](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.2.2/SHA256SUMS.txt) · [双端更新说明](../RELEASE_NOTES_v2.2.2.md)
 
 升级前先导出完整备份。使用同一签名的旧版可以直接安装新版，请保留旧应用和它的数据。Windows 与手机各存一份进度。
 
@@ -16,7 +16,8 @@
 - 自由练习会显示本轮覆盖词数和自动补拼写的词数。只选例句填空时，缺少有效填空的词自动改练拼写。若已选听写或拼写，不会给同一个词重复补题。点「只补缺例句的词」可针对所选范围单练，不会替换暂停的自由练习。升级后恢复旧题单仍按原顺序，重新开始的一轮才会使用新规则。
 - 空回车给提示，有文字才判题。答对直接进入下一题。答错先查看自己的答案和差异，再按回车确认。自由练习默认把原题排到末尾，也可以立即重练或只练一次。
 - 点左上角暂停，右上角可以撤销、收藏或提前结算。跳过与「斩」是单独的操作，字母 `a` 始终作为文本处理。只有手工指定才会进入已掌握。
-- 点「斩」就能继续答题，顶部短暂显示金色印章和刚斩的词。连续双击有保护，开着振动反馈时会有触感。系统关闭动画时显示静态印章。
+- 点「斩」后，题面中央会有 11 道刀光切开字形。下一题已经可以输入，打字会立即收起动效，键盘保持可用。无需逐词确认，连续双击有保护。打开振动反馈后会有触感，关闭系统动画时仅显示静态提示。
+- 撤销斩词时，散开的字母沿原轨迹拼合。动画没播完就撤销，碎片从当前画面返回。撤销普通答案不会误播还原。
 - 误点后按右上方的撤销箭头。若斩掉最后一词，请在当前结算页点「撤销这次斩」。会恢复原题、输入草稿与原归属，也可继续撤回前面的操作。离开结算页后可在单词本修改归属。
 - 统计使用本机 04:01 分日。同一天答对同一词仅计一次，订正也计入目标。首答正确率只看实际作答的每道题的第一次提交。
 
@@ -65,6 +66,6 @@ python tools/check_apk.py app/build/outputs/apk/release/app-release.apk --build-
 - `Database.kt`、`Progress.kt` 使用 Room 与 WAL。判题、归档、计时、复习计划和撤销信息在一次提交中持久化。升级数据库时保留已提交的 schema 并添加迁移，禁止破坏性重建。
 - 更换自由练习时会先准备好整份新题单，再在同一数据库事务中核对已确认的进度、结算上轮、写入新题单和设置。确认过期、重复点击及写入失败均不会替换当前进度。
 - `Archive*.kt` 处理独立格式的备份、暂存验证与回滚。`WordFiles*.kt` 处理本机表格。`Speech*.kt` 使用系统编解码器和小容量预热缓存，切题取消旧请求。
-- `KryActivity.kt`、`KryModel.kt` 管理生命周期和任务。`QuizView.kt` 在切题时保持输入连接，`QuizPrompt.kt` 负责题干排版。其他页面按照目录中的功能文件拆分。
+- `KryActivity.kt`、`KryModel.kt` 管理生命周期和任务。`QuizView.kt` 在切题时保持输入连接，`QuizPrompt.kt` 负责题干排版。`SlicedWord.kt` 在后台切割文字轮廓，`MasteryLayer.kt` 通过系统动画时钟绘制，最多缓存两个词的轮廓。播放层不接收触摸、不参与题目排版，撤销动画只在数据恢复成功后触发。
 - 完整仓库可在 Windows 运行 `.\tools\Build-Catalog.ps1`，从上级公开源码和两个词书生成词典、判题测试和语音词表。没有修改词库时无需运行。若更改源数据，先复核测试数量与异常行，再更新发音和索引。
 - 仅在主动重建这两套语音资产时，使用 Python 3.12 独立环境和 `tools/requirements-voice.txt`。`fetch_voice.py` 校验固定模型、词表和音色哈希，`phones.py` 结合发音词典、词性和人工修订，`voice_pack.py` 生成 24 kHz 语音并压制为 32 kbps 单声道 Opus。模型和缓存均放在仓库外。普通装机和构建只读已经生成的音频。

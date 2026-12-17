@@ -55,6 +55,8 @@ class KryActivity : ComponentActivity() {
     private var toast: Toast? = null
     var scroller: ScrollView? = null
     var quiz: QuizView? = null
+    internal lateinit var masteryLayer: MasteryLayer
+        private set
     var gameDialog = false
     var routeTag = 0
     private fun document(kind: String, uri: android.net.Uri?) {
@@ -89,6 +91,8 @@ class KryActivity : ComponentActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         setContentView(R.layout.shell)
         surface = findViewById(R.id.surface)
+        masteryLayer = MasteryLayer(this)
+        addContentView(masteryLayer, FrameLayout.LayoutParams(FULL, FULL))
         wall = findViewById(R.id.wall)
         scrim = findViewById(R.id.scrim)
         ViewCompat.setOnApplyWindowInsetsListener(findViewById(android.R.id.content)) { _, insets ->
@@ -127,6 +131,7 @@ class KryActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
     }
     override fun onPause() {
+        masteryLayer.dismiss()
         quiz?.cancelDraft()
         if (vm.ready && route.page == Page.GAME) vm.checkpoint(true)
         super.onPause()
@@ -211,6 +216,7 @@ class KryActivity : ComponentActivity() {
         quiz?.close()
         quiz = null
         gameDialog = false
+        if (route.page != Page.GAME && route.page != Page.REPORT) masteryLayer.reset()
         if (route.page != Page.GAME) hideKeyboard()
         if (vm.ready && route.page !in listOf(Page.GAME, Page.AUDIO)) stopSpeech()
         hideLoading()

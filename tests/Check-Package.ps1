@@ -72,7 +72,7 @@ if ($names.GetMethod('FullPackageName', $flags).Invoke($null, @([version]$versio
 $sums = [IO.File]::ReadAllText([IO.Path]::Combine($packages, $sumFile), $utf8)
 $lines = @($sums.TrimEnd([char[]]"`r`n") -split '\r?\n')
 $artifacts = @($full, $upgrade)
-if ($JointRelease) { $artifacts += 'KRY-Dictation-Android-v1.1.0.apk' }
+if ($JointRelease) { $artifacts += 'KRY-Dictation-Android-v1.1.1.apk' }
 if ($lines.Count -ne $artifacts.Count) { throw 'SHA256SUMS.txt 和预期的发布文件数不一致。' }
 foreach ($name in $artifacts) {
     $actual = Get-FileDigest ([IO.Path]::Combine($packages, $name))

@@ -11,8 +11,8 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "app/src/main/assets"
 PACKAGE = "io.github.kryptonite309.kry"
-VERSION = "1.1.0"
-VERSION_CODE = 10100
+VERSION = "1.1.1"
+VERSION_CODE = 10101
 
 
 def require(valid, reason):
