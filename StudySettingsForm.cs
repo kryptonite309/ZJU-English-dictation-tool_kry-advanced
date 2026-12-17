@@ -31,7 +31,14 @@ namespace EnglishDictationTool
         private readonly Panel freePracticePanel;
         private readonly Action<StudySettings, bool> collectFreeSettings;
         private TabControl tabs;
-        private Button persistentSaveButton;
+        private Button persistentSaveButton, startPracticeButton;
+        private TableLayoutPanel footer;
+        private Label footerHint;
+        private Func<StudySettings, List<WordEntry>> selectWords;
+        private PracticeStore freePractice;
+        private Action saveRoundBeforeSwitch, saveForBackup;
+        private bool saving;
+        internal GameEngine PreparedPractice { get; private set; }
         private readonly StudySettings draft;
         private readonly PronunciationSettings pronunciationDraft;
         private readonly Dictionary<string, NumericUpDown> quotas = new Dictionary<string, NumericUpDown>();
@@ -133,15 +140,21 @@ namespace EnglishDictationTool
                 Font = new Font("Microsoft YaHei UI", 16, FontStyle.Bold), ForeColor = Theme.Text };
             area.Controls.Add(pageTitle, 0, 0);
             area.Controls.Add(tabs, 0, 1);
-            var footer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1,
+            footer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1,
                 Margin = Padding.Empty, Padding = new Padding(0, 14, 0, 14) };
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 118));
+            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 168));
+            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 0));
             footer.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-            var hint = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
-                ForeColor = SettingsRail.Dim, AutoEllipsis = true,
-                Text = UpdateService.IsolatedPreview ? "体验版  ·  设置只保存在本目录" : "Ctrl + S  保存设置" };
+            footerHint = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
+                ForeColor = SettingsRail.Dim, AutoEllipsis = true };
+            startPracticeButton = Button("保存并开始", delegate { RequestFreeStart(); });
+            startPracticeButton.Dock = DockStyle.Fill;
+            startPracticeButton.Margin = Padding.Empty;
+            startPracticeButton.AccessibleName = "保存并按新设置开始自由练习，Ctrl+Enter";
+            ((ModernButton)startPracticeButton).Primary = true;
+            ((ModernButton)startPracticeButton).PrimaryFill = SettingsRail.Accent;
             Button cancel = Button("取消", delegate { Close(); });
             cancel.Dock = DockStyle.Fill;
             cancel.Margin = new Padding(0, 0, 10, 0);
@@ -151,9 +164,10 @@ namespace EnglishDictationTool
             persistentSaveButton.Margin = Padding.Empty;
             ((ModernButton)persistentSaveButton).Primary = true;
             ((ModernButton)persistentSaveButton).PrimaryFill = SettingsRail.Accent;
-            footer.Controls.Add(hint, 0, 0);
+            footer.Controls.Add(footerHint, 0, 0);
             footer.Controls.Add(cancel, 1, 0);
             footer.Controls.Add(persistentSaveButton, 2, 0);
+            footer.Controls.Add(startPracticeButton, 3, 0);
             area.Controls.Add(footer, 0, 2);
             Controls.Add(shell);
             tabs.SelectedIndexChanged += delegate { PageChanged(); };
@@ -167,6 +181,7 @@ namespace EnglishDictationTool
             if (tabs.SelectedTab == null) return;
             string page = tabs.SelectedTab.Text;
             pageTitle.Text = page;
+            UpdateFooter();
             if (page == "单词朗读" && !voicesLoaded) LoadVoices();
             if (page == "备份" && !backupLoaded) { RefreshBackups(); backupLoaded = true; }
             if (page == "词书管理" && !booksLoaded) { RefreshManagedBooks(null); booksLoaded = true; }
@@ -180,6 +195,11 @@ namespace EnglishDictationTool
             if (focus is TextBox && focus.Tag is int) return base.ProcessCmdKey(ref message, keyData);
             if (keyData == (Keys.Control | Keys.F)) { navigation.FindSettings(); return true; }
             if (keyData == (Keys.Control | Keys.S)) { SaveSettings(); return true; }
+            if (keyData == (Keys.Control | Keys.Enter) && FreeActions)
+            {
+                if (!(focus is ComboBox && ((ComboBox)focus).DroppedDown)) RequestFreeStart();
+                return true;
+            }
             if (keyData == Keys.Escape && !(focus is ComboBox && ((ComboBox)focus).DroppedDown))
             {
                 if (!navigation.ClearFilter()) Close();
@@ -197,6 +217,118 @@ namespace EnglishDictationTool
                 tabs.SelectedTab = page;
                 PageChanged();
             }
+        }
+
+        internal void EnableFreeStart(PracticeStore practice, Func<StudySettings, List<WordEntry>> select,
+            Action savePosition, Action checkpoint)
+        {
+            if (freePracticePanel == null || collectFreeSettings == null || PreviewOnly) return;
+            freePractice = practice;
+            selectWords = select;
+            saveRoundBeforeSwitch = savePosition;
+            saveForBackup = checkpoint;
+            UpdateFooter();
+        }
+
+        private bool FreeActions
+        {
+            get { return !PreviewOnly && freePractice != null && selectWords != null && tabs.SelectedTab != null
+                && tabs.SelectedTab.Text == "自由练习"; }
+        }
+
+        private string FreeHint()
+        {
+            return freePractice != null && freePractice.Active != null
+                ? "开新题单前会询问是否结算" : "Ctrl + Enter  保存并开始";
+        }
+
+        private void UpdateFooter()
+        {
+            bool free = FreeActions || (PreviewOnly && tabs.SelectedTab != null && tabs.SelectedTab.Text == "自由练习");
+            footer.SuspendLayout();
+            footer.ColumnStyles[2].Width = free ? 134 : 168;
+            footer.ColumnStyles[3].Width = free ? 184 : 0;
+            persistentSaveButton.Text = free ? "仅保存" : "保存设置";
+            persistentSaveButton.AccessibleName = free ? "仅保存设置，Ctrl+S" : "保存设置，Ctrl+S";
+            persistentSaveButton.Margin = free ? new Padding(0,0,10,0) : Padding.Empty;
+            ((ModernButton)persistentSaveButton).Primary = !free;
+            startPracticeButton.Visible = free;
+            footerHint.Text = free ? FreeHint()
+                : UpdateService.IsolatedPreview ? "体验版  ·  设置只保存在本目录" : "Ctrl + S  保存设置";
+            footer.ResumeLayout(true);
+        }
+
+        internal void UpdateStartAvailability(bool available)
+        {
+            if (!FreeActions) return;
+            if (available && !startPracticeButton.Enabled) footerHint.Text = FreeHint();
+            startPracticeButton.Enabled = available;
+        }
+
+        private void RequestFreeStart()
+        {
+            if (!FreeActions || saving || PreparedPractice != null) return;
+            footerHint.AccessibleDescription = null;
+            // Ctrl+Enter can arrive before the coverage preview timer.
+            collectFreeSettings(draft, true);
+            if (!draft.freeExample && !draft.freeDictation && !draft.freeSpelling)
+            {
+                footerHint.Text = "请先选择一种题型";
+                return;
+            }
+            SaveAndClose(true);
+        }
+
+        private GameEngine PreparePractice(StudySettings options)
+        {
+            List<WordEntry> words;
+            try { words = selectWords(options); }
+            catch (Exception error)
+            {
+                if (!(error is IOException || error is UnauthorizedAccessException ||
+                    error is InvalidDataException || error is ArgumentException)) throw;
+                footerHint.Text = "无法读取词书，请检查文件";
+                return null;
+            }
+            if (words.Count == 0)
+            {
+                footerHint.Text = "当前范围没有可练习的词";
+                return null;
+            }
+            bool dictation = options.freeDictation;
+            if (dictation && (!pronunciationDraft.enabled || WordPronouncer.GetEnglishVoices().Count == 0))
+            {
+                string reason = !pronunciationDraft.enabled ? "单词朗读已关闭。" : "系统中没有可用的英语语音。";
+                if (!options.freeExample && !options.freeSpelling)
+                {
+                    footerHint.Text = reason + "请调整题型";
+                    return null;
+                }
+                if (MessageBox.Show(this, reason + "本轮跳过听写，继续使用其他题型吗？",
+                    "听写不可用", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                    MessageBoxDefaultButton.Button2) != DialogResult.Yes) return null;
+                dictation = false;
+            }
+            var prepared = new GameEngine(loader, notebooks);
+            prepared.StartDeck(words, options.freeExample, dictation, options.freeSpelling,
+                options.freeTaskOrder, options.freeShowFirstLetter, options.freeRetryOnWrong,
+                options.freeSource == "favorites");
+            if (prepared.CurrentDeck.Count > 0) return prepared;
+            footerHint.Text = "当前范围没有可练习的题目";
+            return null;
+        }
+
+        private static string PracticeRangeName(StudySettings options)
+        {
+            if (options.freeSource == "favorites") return "收藏夹练习";
+            var books = options.freeRanges;
+            if (books == null || books.Count == 0) return "自由练习";
+            if (books.Count == 1 && books[0].units.Count > 0)
+            {
+                var units = books[0].units;
+                return books[0].book + " · " + units[0] + (units.Count == 1 ? "" : " 等 " + units.Count + " 个单元");
+            }
+            return books.Count + " 本 · " + books.Sum(b => b.units.Count) + " 个单元";
         }
 
         internal void RequestCoverage()
@@ -847,12 +979,15 @@ namespace EnglishDictationTool
                 MessageBox.Show(this, error ?? "请先启用单词朗读。", "朗读试听");
         }
 
-        private bool SaveSettings()
+        private bool SaveSettings() { return SaveAndClose(false); }
+
+        private bool SaveAndClose(bool startPractice)
         {
-            if (PreviewOnly) return false;
+            if (PreviewOnly || saving) return false;
+            saving = true;
             try
             {
-                PersistSettings();
+                if (!CommitSettings(startPractice)) return false;
                 DialogResult = DialogResult.OK;
                 Close();
                 return true;
@@ -862,9 +997,12 @@ namespace EnglishDictationTool
                 MessageBox.Show(this, error.Message, "设置未保存");
                 return false;
             }
+            finally { saving = false; }
         }
 
-        private void PersistSettings()
+        private void PersistSettings() { CommitSettings(false); }
+
+        private bool CommitSettings(bool startPractice)
         {
             int previewValue = (int)previewKey.Tag;
             int exampleValue = (int)exampleHintKey.Tag;
@@ -979,6 +1117,36 @@ namespace EnglishDictationTool
             var copy = new JavaScriptSerializer();
             int previousSpellingTarget = store.Settings.spellingCorrectTarget;
             var next = copy.Deserialize<StudySettings>(copy.Serialize(draft));
+            GameEngine prepared = null;
+            PracticeSessionState previous = null;
+            if (startPractice)
+            {
+                // Validate the actual deck first. Refusal keeps the settings editor and its unsaved choices open.
+                prepared = PreparePractice(next);
+                if (prepared == null) return false;
+                previous = freePractice.Active;
+                if (previous != null)
+                {
+                    var summary = SessionSummary.FromPractice(previous, freePractice.CurrentAttempts(), true);
+                    using (var dialog = new FinishPracticeDialog(previous, summary, prepared.CurrentDeck.Count,
+                        next.backupBeforeManualEnd))
+                    {
+                        if (dialog.ShowDialog(this) != DialogResult.OK) return false;
+                    }
+                    if (next.backupBeforeManualEnd)
+                    {
+                        saveForBackup();
+                        try { backups.Create(true, next.autoBackupKeep); }
+                        catch (Exception error)
+                        {
+                            if (!(error is IOException || error is UnauthorizedAccessException)) throw;
+                            footerHint.Text = "备份失败，原题单未结算";
+                            footerHint.AccessibleDescription = error.Message;
+                            return false;
+                        }
+                    }
+                }
+            }
             store.SaveTogether(delegate
             {
                 store.UpdateSettings(next);
@@ -988,7 +1156,15 @@ namespace EnglishDictationTool
                     notebooks.ReviewCorrectTarget = draft.spellingCorrectTarget;
                 if (copy.Serialize(pronunciationDraft) != copy.Serialize(pronunciation.Settings))
                     pronunciation.Save(copy.Deserialize<PronunciationSettings>(copy.Serialize(pronunciationDraft)));
+                if (prepared != null)
+                {
+                    saveRoundBeforeSwitch();
+                    freePractice.StartConfirmed(prepared, next.freeSource == "favorites" ? "favorites" : "free",
+                        PracticeRangeName(next), previous);
+                }
             });
+            PreparedPractice = prepared;
+            return true;
         }
 
         private void BuildCalendarTab(TabControl tabs)
@@ -1118,6 +1294,87 @@ namespace EnglishDictationTool
                 MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             try { backups.DeleteManual(selected.path); RefreshBackups(); }
             catch (Exception error) { MessageBox.Show(this, error.Message, "删除失败"); }
+        }
+    }
+
+    internal sealed class FinishPracticeDialog : Form
+    {
+        private readonly ModernButton back, finish;
+        private readonly Font headingFont;
+        private readonly Font progressFont;
+
+        internal FinishPracticeDialog(PracticeSessionState current, SessionSummary summary, int nextCount,
+            bool backup)
+        {
+            ModernUI.ApplyAppIcon(this);
+            Text = "自由练习";
+            AutoScaleMode = AutoScaleMode.None;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            StartPosition = FormStartPosition.CenterParent;
+            MaximizeBox = MinimizeBox = ShowInTaskbar = false;
+            BackColor = Theme.Background;
+            ForeColor = Theme.Text;
+            Font = Theme.UiFont;
+            headingFont = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold);
+            progressFont = new Font("Microsoft YaHei UI", 10.5f, FontStyle.Bold);
+            int line = Math.Max(26, Font.Height + 6);
+            int width = Math.Max(530, TextRenderer.MeasureText("仅统计已答题目，未答题不算错。结算后无法继续当前题单。", Font).Width + 76);
+            int pad = Math.Max(22, line - 5);
+            int content = width - 2 * pad;
+            int y = pad - 4;
+            Controls.Add(Line("结算当前题单并开始新一轮？", headingFont, Theme.Text, pad, y, content, line + 14));
+            y += line + 28;
+            var card = new ModernCard { Bounds = new Rectangle(pad, y, content, 2 * line + 32) };
+            string range = string.IsNullOrWhiteSpace(current.rangeLabel)
+                ? FreePracticeForm.Module(current.kind) + "  ·  " + current.createdAt.ToString("MM-dd HH:mm") : current.rangeLabel;
+            card.Controls.Add(Line(range, Font, Theme.MutedText, 16, 12, content - 32, line));
+            string progress = "已答 " + summary.total + " / " + current.engine.deck.Count + " 题";
+            progress += summary.total == 0 ? "   ·   不计正确率"
+                : "   ·   答对 " + summary.firstCorrect + " 题   ·   正确率 " + summary.Accuracy;
+            card.Controls.Add(Line(progress, progressFont, Theme.Text, 16, line + 16, content - 32, line + 4));
+            Controls.Add(card);
+            y += card.Height + 14;
+            Controls.Add(Line("仅统计已答题目，未答题不算错。结算后无法继续当前题单。", Font, Theme.Text,
+                pad, y, content, line));
+            y += line + 4;
+            Controls.Add(Line("新题单共 " + nextCount + " 题" + (backup ? "，结算前会先备份当前进度。" : "。"),
+                Font, Theme.MutedText, pad, y, content, line));
+            y += line + 20;
+            int height = line + 20;
+            int positiveWidth = Math.Max(156, TextRenderer.MeasureText("结算并开始", progressFont).Width + 48);
+            int negativeWidth = Math.Max(130, TextRenderer.MeasureText("返回设置", Font).Width + 40);
+            int split = width - pad - positiveWidth;
+            back = new ModernButton { Text = "返回设置", DialogResult = DialogResult.Cancel, Subtle = true,
+                TabIndex = 0, Bounds = new Rectangle(split - negativeWidth - 12, y, negativeWidth, height) };
+            finish = new ModernButton { Text = "结算并开始", DialogResult = DialogResult.OK, Primary = true,
+                TabIndex = 1, Bounds = new Rectangle(split, y, positiveWidth, height) };
+            back.AllowKeyboard();
+            finish.AllowKeyboard();
+            Controls.Add(back);
+            Controls.Add(finish);
+            CancelButton = back;
+            Shown += delegate { back.Focus(); };
+            ClientSize = new Size(width, y + height + pad);
+        }
+
+        private static Label Line(string text, Font font, Color color, int x, int y, int width, int height)
+        {
+            return new Label { Text = text, Font = font, ForeColor = color, BackColor = Color.Transparent,
+                UseMnemonic = false, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft,
+                Bounds = new Rectangle(x, y, width, height) };
+        }
+
+        protected override bool ProcessCmdKey(ref Message message, Keys keyData)
+        {
+            // Holding the launch shortcut must never confirm the irreversible action.
+            if (keyData == (Keys.Control | Keys.Enter)) return true;
+            return base.ProcessCmdKey(ref message, keyData);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { headingFont.Dispose(); progressFont.Dispose(); }
+            base.Dispose(disposing);
         }
     }
 

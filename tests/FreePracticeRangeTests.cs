@@ -40,6 +40,301 @@ namespace EnglishDictationTool
             finally { SetKeyboardState(keys); }
         }
 
+        private static void QuickDialog(MainForm main, Action<StudySettingsForm> action, bool fromHome = false, bool homeButton = false)
+        {
+            Exception failure = null;
+            bool visited = false;
+            using (var timer = new Timer { Interval = 85 })
+            {
+                timer.Tick += delegate
+                {
+                    var form = Application.OpenForms.OfType<StudySettingsForm>().SingleOrDefault();
+                    if (form == null) return;
+                    timer.Stop();
+                    visited = true;
+                    try
+                    {
+                        Check(Field<TabControl>(form, "tabs").SelectedTab.Text == "自由练习",
+                            "free settings opened from " + (fromHome ? "home" : "practice"));
+                        action(form);
+                    }
+                    catch (Exception error) { failure = error; }
+                    finally { if (form.Visible) form.Close(); }
+                };
+                timer.Start();
+                if (homeButton) main.GetType().GetMethod("ExecuteHomeAction",flags).Invoke(main,new object[]{true});
+                else if (fromHome) Call(main,"OpenStudySettings");
+                else main.GetType().GetMethod("ShowSettingsPage",flags).Invoke(main,new object[]{"自由练习"});
+            }
+            if (failure != null) throw failure;
+            Check(visited, "real modal completed");
+            Pump(100);
+        }
+
+        private static bool QuickCommand(StudySettingsForm form, Keys command)
+        {
+            var message = Message.Create(form.Handle, 0x100, IntPtr.Zero, IntPtr.Zero);
+            return (bool)form.GetType().GetMethod("ProcessCmdKey",flags).Invoke(form,new object[]{message,command});
+        }
+
+        private static void QuickBook(MainForm main, int index)
+        {
+            Field<Button>(main,"clearRangeButton").PerformClick();
+            Field<ListBox>(main,"bookList").SelectedIndex = index;
+            Field<CheckedListBox>(main,"unitList").SetItemChecked(0,true);
+        }
+
+        private static void ConfirmRound(StudySettingsForm form, Action<FinishPracticeDialog> inspect, bool shortcut = false)
+        {
+            Exception failure = null;
+            int shown = 0;
+            using (var timer = new Timer { Interval = 75 })
+            {
+                timer.Tick += delegate
+                {
+                    var dialog = Application.OpenForms.OfType<FinishPracticeDialog>().SingleOrDefault();
+                    if (dialog == null) return;
+                    timer.Stop(); shown++;
+                    try
+                    {
+                        var back = Field<ModernButton>(dialog,"back");
+                        var finish = Field<ModernButton>(dialog,"finish");
+                        Check(dialog.CancelButton == back && dialog.ActiveControl == back && finish.Enabled
+                            && back.Text=="返回设置" && finish.Text=="结算并开始", "safe initial focus and explicit finish");
+                        Check(!finish.Bounds.IntersectsWith(back.Bounds) && dialog.ClientRectangle.Contains(finish.Bounds)
+                            && dialog.ClientRectangle.Contains(back.Bounds), "both choices fit prompt");
+                        var message=Message.Create(dialog.Handle,0x100,IntPtr.Zero,IntPtr.Zero);
+                        var consumed=(bool)dialog.GetType().GetMethod("ProcessCmdKey",flags)
+                            .Invoke(dialog,new object[]{message,Keys.Control|Keys.Enter});
+                        Check(consumed && dialog.Visible,"repeat Ctrl+Enter never confirms");
+                        inspect(dialog);
+                    }
+                    catch(Exception error) { failure=error; }
+                    finally { if(dialog.DialogResult==DialogResult.None) dialog.Close(); }
+                };
+                timer.Start();
+                if(shortcut) QuickCommand(form,Keys.Control|Keys.Enter);
+                else Field<Button>(form,"startPracticeButton").PerformClick();
+            }
+            if (failure!=null) throw failure;
+            Check(shown==1,"one confirmation before replacing an unfinished list");
+        }
+
+        private static string DialogProgress(FinishPracticeDialog dialog)
+        {
+            return dialog.Controls.OfType<ModernCard>().Single().Controls.OfType<Label>()
+                .Single(x=>x.Text.StartsWith("已答 ")).Text;
+        }
+
+        private static void QuickStart()
+        {
+            RangeCsv("book2","unit1-1","pear,梨,A [[pear]].\napple,苹果,An [[apple]].");
+            RangeCsv("book3","unit6-2","insulin,胰岛素,\ntumour,肿瘤,\nthyroid,甲状腺,");
+            var speech = new PronunciationStore(root);
+            speech.Settings.enabled = false; speech.Save(speech.Settings);
+            var loader = new DataLoader(Path.Combine(root, "data"));
+            var study = new StudyStore(root, loader, new NotebookStore(root));
+            study.Settings.freeExample = true;
+            study.Settings.freeSpelling = study.Settings.freeDictation = false;
+            study.Settings.freeRetryOnWrong = study.Settings.freeRetryAtEnd = true;
+            study.Settings.freeQuestionOrder = "sequential";
+            study.Settings.timerEnabled = false;
+            study.Settings.freeBook = "book2";
+            study.Settings.freeUnits = new List<string> { "unit1-1" };
+            study.SaveSettings();
+            string firstId, secondId;
+            using (var main = new MainForm())
+            {
+                ShowOffscreen(main);
+                main.GetType().GetMethod("DisplayMode", flags).Invoke(main,new object[]{"free"});
+                var free = Field<Form>(main, "freePracticeWindow");
+                free.StartPosition=FormStartPosition.Manual; free.Location=new Point(-30000,-30000);
+                free.ShowInTaskbar=false;
+                var live = Field<PracticeStore>(main,"regularPractice");
+                var input = Field<TextBox>(main,"inputLine");
+                var engine = Field<GameEngine>(main,"engine");
+                QuickDialog(main, delegate(StudySettingsForm form) {
+                    var save = Field<Button>(form,"persistentSaveButton");
+                    var start = Field<Button>(form,"startPracticeButton");
+                    form.SelectTab("每日计划"); Pump(45);
+                    Check(!start.Visible && save.Visible && save.Text=="保存设置" &&
+                        ((ModernButton)save).Primary,"other pages retain one normal save");
+                    QuickCommand(form,Keys.Control|Keys.Enter);
+                    Check(form.Visible && form.PreparedPractice==null,"Ctrl+Enter scoped to free settings");
+                    form.SelectTab("自由练习");
+                    Field<Button>(main,"clearRangeButton").PerformClick(); Pump(240);
+                    Check(!start.Enabled && save.Text=="仅保存","empty range cannot start, save still available");
+                    QuickCommand(form,Keys.Control|Keys.Enter);
+                    Check(form.Visible && form.PreparedPractice==null,"empty shortcut does not dismiss the page");
+                    QuickBook(main,1); Pump(260);
+                    Check(start.Visible && start.Enabled && !save.Bounds.IntersectsWith(start.Bounds)
+                        && !Field<Label>(form,"footerHint").Text.Contains("结算"),"no extra switches for a clean start");
+                    Capture(form,"start-ready");
+                    start.PerformClick();
+                },true);
+                Check(free.Visible && input.Enabled && !Field<bool>(main,"freePaused")
+                    && engine.GetNextQuestion().english=="insulin" && engine.CurrentDeck.Count==3
+                    && engine.QuestionMode=="word","one click opens first task, covers missing clozes");
+                Check(new StudyStore(root,loader,new NotebookStore(root)).Settings.freeBook=="book3",
+                    "same selection persisted");
+                firstId=live.Current.id;
+                Answer(main,"a"); Pump(80);
+                Check(live.HasAttempt(2) && live.Current.feedback != null,"wrong answer stays associated with tail");
+                Call(main,"ContinueFreeFeedback"); input.Text="tu";
+                live.AddActiveMilliseconds(3100);
+                QuickDialog(main, delegate(StudySettingsForm form) {
+                    QuickBook(main,0);
+                    Check(QuickCommand(form,Keys.Control|Keys.S),"Ctrl+S only saves");
+                });
+                Check(live.Current.id==firstId && input.Text=="tu" && engine.CurrentDeck.Count==3,
+                    "save only leaves the current draft and queue intact");
+                var backups = new BackupService(root);
+                int before = backups.List("manual").Count;
+                QuickDialog(main,delegate(StudySettingsForm form) {
+                    QuickBook(main,1);
+                    Field<CheckBox>(form,"backupBeforeEnd").Checked=true;
+                    ConfirmRound(form,delegate(FinishPracticeDialog dialog) {
+                        Check(DialogProgress(dialog).Contains("1 / 3") && DialogProgress(dialog).Contains("正确率 0%"),
+                            "only submitted answers are counted, not the first unanswered position");
+                        Check(dialog.Controls.OfType<Label>().Any(x=>x.Text.Contains("备份")), "backup notice follows preference");
+                        Capture(dialog,"confirm-answered");
+                        Field<Button>(dialog,"back").PerformClick();
+                    },true);
+                    Check(form.Visible && form.PreparedPractice==null &&
+                        Field<ListBox>(main,"bookList").SelectedIndex==1 && Field<CheckedListBox>(main,"unitList").GetItemChecked(0),
+                        "back keeps unsaved choices open");
+                    Check(new StudyStore(root,loader,new NotebookStore(root)).Settings.freeBook=="book2"
+                        && backups.List("manual").Count==before,"cancelling does not persist edits or create backups");
+                    Check(live.Active.id==firstId && live.Completed.Count==0 && live.CurrentAttempts().Count()==1
+                        && input.Text=="tu" && live.PendingRetries(0)==1 && live.Current.activeMilliseconds==3100,
+                        "no settlement on cancel, clock and deferred queue preserved");
+                    ConfirmRound(form,delegate(FinishPracticeDialog dialog) { dialog.Close(); });
+                    Check(form.Visible && live.Active.id==firstId && live.Completed.Count==0,
+                        "caption close is not consent");
+                    ConfirmRound(form,delegate(FinishPracticeDialog dialog) {
+                        typeof(Form).GetMethod("ProcessDialogKey",flags).Invoke(dialog,new object[]{Keys.Escape});
+                    });
+                    Check(form.Visible && live.Active.id==firstId && live.Completed.Count==0,"Escape returns to settings");
+                    using (var locked = new FileStream(Path.Combine(root,"backup-busy.txt"), FileMode.CreateNew,
+                        FileAccess.Write, FileShare.None, 4096, FileOptions.DeleteOnClose))
+                    {
+                        ConfirmRound(form, delegate(FinishPracticeDialog dialog) {
+                            Field<Button>(dialog,"finish").PerformClick();
+                        });
+                        Check(form.Visible && form.PreparedPractice==null && Field<Label>(form,"footerHint").Text.Contains("备份失败")
+                            && live.Active.id==firstId && live.Completed.Count==0 && input.Text=="tu"
+                            && new PracticeStore(root).Active.id==firstId && backups.List("manual").Count==before
+                            && new StudyStore(root,loader,new NotebookStore(root)).Settings.freeBook=="book2",
+                            "locked backup source leaves settings, draft and old list intact on disk");
+                    }
+                    Field<Button>(main,"clearRangeButton").PerformClick(); Pump(190);
+                    QuickCommand(form,Keys.Control|Keys.Enter);
+                    Check(form.Visible && live.Active.id==firstId,"empty range cannot settle an existing round");
+                    QuickBook(main,0);
+                    Field<CheckBox>(main,"questionExample").Checked=false;
+                    Field<CheckBox>(main,"questionDictation").Checked=true;
+                    QuickCommand(form,Keys.Control|Keys.Enter);
+                    Check(form.Visible && form.PreparedPractice==null && live.Active.id==firstId
+                        && Field<Label>(form,"footerHint").Text.Contains("朗读"),"unavailable dictation never settles an existing list");
+                    form.Close();
+                });
+                free.WindowState = FormWindowState.Minimized; Pump(60);
+                QuickDialog(main,delegate(StudySettingsForm form) {
+                    form.ClientSize=new Size(1040,665); Pump(220);
+                    var go=Field<Button>(form,"startPracticeButton");
+                    var just=Field<Button>(form,"persistentSaveButton");
+                    var hint=Field<Label>(form,"footerHint");
+                    Check(go.Visible && just.Visible && !go.Bounds.IntersectsWith(just.Bounds)
+                        && !hint.Bounds.IntersectsWith(just.Bounds) && hint.Text.Contains("结算")
+                        && TextRenderer.MeasureText(hint.Text, hint.Font).Width<=hint.ClientSize.Width
+                        && form.RectangleToScreen(form.ClientRectangle).Contains(go.RectangleToScreen(go.ClientRectangle)),
+                        "compact footer without list picker");
+                    Capture(form,"start-pending");
+                    Field<CheckBox>(form,"backupBeforeEnd").Checked=true;
+                    QuickBook(main,0);
+                    ConfirmRound(form,delegate(FinishPracticeDialog dialog){
+                        Check(live.Active.id==firstId && live.Completed.Count==0, "preview is non-destructive");
+                        Field<Button>(dialog,"finish").PerformClick();
+                    },true);
+                },true,true);
+                Check(free.WindowState!=FormWindowState.Minimized && free.Visible, "minimized window restored");
+                secondId=live.Current.id;
+                Check(secondId!=firstId && live.Active.id==secondId && live.Completed.Count==1
+                    && live.Completed[0].id==firstId && !live.Completed[0].active && !live.Completed[0].paused
+                    && live.Completed[0].activeMilliseconds==3100 && live.AllSessions.Count(x=>x.active)==1,
+                    "one settled session and one new active list");
+                Check(engine.GetNextQuestion().english=="pear" && engine.QuestionMode=="example"
+                    && input.Text=="" && input.Enabled && live.PendingRetries(0)==0 && !live.CurrentAttempts().Any(),
+                    "starts at question one with no previous draft or retries");
+                var old=SessionSummary.FromPractice(live.Completed.Single(),live.Attempts,true);
+                Check(old.total==1 && old.firstCorrect==0 && old.words==1 && live.AllAttempts.Count()==1,
+                    "unanswered items are not marked wrong or counted");
+                var manual=backups.List("manual");
+                Check(manual.Count==before+1,"one backup made after consent");
+                var snap=new PracticeStore(manual.OrderByDescending(x=>x.createdAt).First().path);
+                Check(snap.Active.id==firstId && snap.Active.input=="tu" && snap.Completed.Count==0
+                    && snap.CurrentAttempts().Count()==1 && snap.PendingRetries(0)==1,"backup restores exact pre-settlement state");
+                Answer(main,"pear"); Pump(110); input.Text="ap";
+                Call(main,"ToggleFreePause"); free.Hide(); main.Close();
+            }
+            var savedStore=new PracticeStore(root);
+            Check(savedStore.Active.id==secondId && savedStore.Active.paused && savedStore.Active.input=="ap"
+                && savedStore.Completed.Count==1 && savedStore.AllAttempts.Count()==2
+                && savedStore.Drills.Current==null,"restart sees only the new round and its draft");
+            using(var main=new MainForm())
+            {
+                ShowOffscreen(main);
+                var free=Field<Form>(main,"freePracticeWindow");
+                free.StartPosition=FormStartPosition.Manual;free.Location=new Point(-30000,-30000);free.ShowInTaskbar=false;
+                var live=Field<PracticeStore>(main,"regularPractice");
+                var input=Field<TextBox>(main,"inputLine");
+                QuickDialog(main,delegate(StudySettingsForm form) {
+                    QuickBook(main,1);
+                    Field<CheckBox>(form,"backupBeforeEnd").Checked=false;
+                    ConfirmRound(form,delegate(FinishPracticeDialog dialog) {
+                        Check(DialogProgress(dialog).Contains("1 / 2") && DialogProgress(dialog).Contains("100%")
+                            && !dialog.Controls.OfType<Label>().Any(x=>x.Text.Contains("备份")),
+                            "paused partial list uses answered-only accuracy and no disabled backup");
+                        Field<Button>(dialog,"finish").PerformClick();
+                    });
+                });
+                Check(live.Completed.Count==2 && live.Completed.Last().id==secondId
+                    && live.Active.engine.deck.Count==3 && input.Enabled && input.Text=="",
+                    "paused session can be settled directly after reopening");
+                var thirdId=live.Active.id;
+                QuickDialog(main,delegate(StudySettingsForm form) {
+                    QuickBook(main,0);
+                    ConfirmRound(form,delegate(FinishPracticeDialog dialog){
+                        Check(DialogProgress(dialog).Contains("0 / 3") && DialogProgress(dialog).Contains("不计正确率"),
+                            "zero answers still require consent and show no fake score");
+                        Capture(dialog,"confirm-empty");
+                        Field<Button>(dialog,"finish").PerformClick();
+                    });
+                });
+                Check(live.Completed.Count==3 && live.Completed.Last().id==thirdId && live.AllAttempts.Count()==2
+                    && live.AllSessions.Count(s=>s.active)==1, "zero-answer list closed once and no artificial submissions");
+                Check(new BackupService(root).List("manual").Count==1,"no backups when disabled");
+                free.Hide();main.Close();
+            }
+            var restored = new PracticeStore(root);
+            Check(restored.AllSessions.Count()==4 && restored.Completed.Count==3 && restored.AllSessions.Count(s=>s.active)==1
+                && restored.AllAttempts.Count()==2 && restored.AllSessions.Select(s=>s.id).Distinct().Count()==4 &&
+                !File.ReadAllText(Path.Combine(root,"practice_state.json")).Contains("\"held\""),
+                "second restart preserves a single active slot with no parked queues");
+            var active=restored.Active;
+            bool stale=false;
+            try { restored.StartConfirmed(new GameEngine(loader,new NotebookStore(root)),"free","",active); }
+            catch(InvalidOperationException) { stale=true; }
+            Check(stale && restored.Active==active && restored.Completed.Count==3, "store rejects an empty replacement deck");
+            var plan=new GameEngine(loader,new NotebookStore(root));
+            plan.StartGame("book2",new List<string>{"unit1-1"},"all","sequential",true,false,false,null,false,false);
+            stale=false;
+            try { restored.StartConfirmed(plan,"free","",restored.Completed.First()); }
+            catch(InvalidOperationException) { stale=true; }
+            Check(stale && restored.Active==active && restored.Completed.Count==3,
+                "consent for a different list cannot be reused");
+        }
+
         private static void Coverage()
         {
             RangeCsv("book2", "unit1-1", "tumour,肿瘤,\ncellular,细胞的,Cellular structure.\n"

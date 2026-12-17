@@ -148,13 +148,13 @@ namespace EnglishDictationTool
                     Description = "新学时先预习，再练习选好的题型。\n这次试试例句填空，留意句子里的词形。" },
                 new OnboardingStep { Chapter = 2, Target = "phrase", Path = "自由练习  /  普通拼写",
                     Title = "试一下词组拼写",
-                    Description = "在设置里勾选单元，再打开自由练习窗口。\n点「开始自由练习」后，就能按选好的题型练习。" },
+                    Description = "在首页选「自由练习」，点「练习设置」。\n勾选单元后点「保存并开始」就能开练。" },
                 new OnboardingStep { Chapter = 2, Target = "settings", Path = "常用操作",
                     Title = "收藏这个词，也可以先暂停",
                     Description = "点下方按钮，或试试右边的快捷键。\n正式练习暂停时，会自动保存当前题和草稿。" },
                 new OnboardingStep { Chapter = 3, Target = "tab:自由练习", Path = "设置  /  自由练习",
                     Title = "准备好开始练习了",
-                    Description = "按住 Shift 可跨书连选。设置页上方会显示覆盖词数。\n只选填空时，缺例句的词自动改练拼写，也可单独补练。" }
+                    Description = "按住 Shift 可跨书连选。缺少例句的词自动补拼写。\n有未完成题单时，确认结算才会开新一轮。" }
             };
         }
 

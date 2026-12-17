@@ -1879,6 +1879,8 @@ namespace EnglishDictationTool
             {
                 try
                 {
+                    form.EnableFreeStart(regularPractice, options => SelectedFreeWords(options, true),
+                        SaveRoundBeforeSwitch, SaveForBackup);
                     form.SelectTab("自由练习");
                     form.StartPosition = FormStartPosition.Manual;
                     form.Location = new Point(-20000, -20000);
@@ -2210,7 +2212,9 @@ namespace EnglishDictationTool
         {
             if (freePracticeWindow == null || freePracticeWindow.IsDisposed) return;
             if (!freePracticeWindow.Visible) freePracticeWindow.Show(this);
-            else freePracticeWindow.Activate();
+            if (freePracticeWindow.WindowState == FormWindowState.Minimized)
+                freePracticeWindow.WindowState = FormWindowState.Normal;
+            freePracticeWindow.Activate();
             freePracticeWindow.BringToFront();
             if (practice.Current != null && practice.Current.active && currentWord == null)
                 RestoreFreePracticeIfNeeded();
@@ -2267,11 +2271,22 @@ namespace EnglishDictationTool
             RefreshModeSelection();
         }
 
-        private void OpenStudySettings() { ShowSettingsPage("每日计划"); }
+        internal void OpenFreeSettings()
+        {
+            if (IsDisposed || Disposing) return;
+            DisplayMode("free");
+            OpenStudySettings();
+        }
+
+        private void OpenStudySettings()
+        {
+            ShowSettingsPage(homeDashboard.SelectedKey == "free" ? "自由练习" : "每日计划");
+        }
 
         private void ShowSettingsPage(string page)
         {
             bool review, coverage;
+            GameEngine prepared;
             Form owner = freePracticeWindow != null && freePracticeWindow.Visible && freePracticeWindow.ContainsFocus
                 ? (Form)freePracticeWindow : this;
             using (StudySettingsForm form = new StudySettingsForm(study, notebooks, loader,
@@ -2279,14 +2294,19 @@ namespace EnglishDictationTool
             {
                 form.BookChanged += RefreshPracticeBooks;
                 form.ClearWrongRequested += ClearWrongWords;
+                form.EnableFreeStart(regularPractice, options => SelectedFreeWords(options, true),
+                    SaveRoundBeforeSwitch, SaveForBackup);
                 form.SelectTab(page);
                 try { form.ShowDialog(owner); }
                 finally { form.DetachFreeSettings(); }
                 review = form.ReviewRequested;
                 coverage = form.CoverageRequested;
+                prepared = form.PreparedPractice;
             }
+            if (prepared != null) ResetPracticeWindow(regularPractice, false);
             RefreshAfterSettings();
-            if (coverage) StartCoveragePractice();
+            if (prepared != null) ShowSavedRound(prepared);
+            else if (coverage) StartCoveragePractice();
             else if (review) StartReview();
             else if (owner == freePracticeWindow && !freePaused && freeFeedback == null
                 && freeHistoryIndex < 0 && inputLine.CanFocus) inputLine.Focus();
@@ -2705,7 +2725,7 @@ namespace EnglishDictationTool
         private void DisplayMode(string key)
         {
             bool free = key == "free";
-            bool active = free ? regularPractice.Current != null && regularPractice.Current.active
+            bool active = free ? regularPractice.Active != null
                 : study.ActiveFor(key) != null;
             string eyebrow, title, description, status, action;
             switch (key)
@@ -2728,9 +2748,9 @@ namespace EnglishDictationTool
                     eyebrow = "04  FREE PRACTICE";
                     title = "自由练习";
                     description = "可跨词书勾选单元，自选顺序和题型。";
-                    status = active ? (regularPractice.Current.paused ? "已暂停，回来后可以继续" : "自由练习进行中")
+                    status = active ? (regularPractice.Active.paused ? "已暂停，回来后可以继续" : "自由练习进行中")
                         : (study.Settings.freeSource == "favorites" ? "练习来源  ·  收藏夹" : FreeRangeSummary());
-                    action = active ? "打开并继续自由练习" : "打开自由练习窗口";
+                    action = active ? "继续自由练习" : "打开自由练习";
                     break;
                 default:
                     eyebrow = "01  NEW WORDS";
@@ -2742,7 +2762,7 @@ namespace EnglishDictationTool
             }
             homeDashboard.SetGoal(dashboardGoal, study.Settings.reduceMotion);
             homeDashboard.UpdateState(dailyMetrics, key, eyebrow, title, description, status,
-                action, true, "结束列表", active && !free);
+                action, true, free ? "练习设置" : "结束列表", free || active);
         }
 
         private void ExecuteHomeAction(bool secondary)
@@ -2751,6 +2771,11 @@ namespace EnglishDictationTool
             string key = homeDashboard.SelectedKey;
             if (secondary)
             {
+                if (key == "free")
+                {
+                    if (onboarding == null || !onboarding.HandleHomeSettingsRequested()) OpenStudySettings();
+                    return;
+                }
                 StudyList active = study.ActiveFor(key);
                 if (active != null && key != "free") EndDaily(key);
                 return;
@@ -3750,7 +3775,7 @@ namespace EnglishDictationTool
             string help = "大英默写器   " + UpdateService.DisplayVersion + "\n\n"
                 + "开始练习\n"
                 + "• 滚轮或上下键选择模块，按 Enter 进入。每种日常练习独立保存，可跨天继续。\n"
-                + "• 在「设置 → 自由练习」中跨书勾选，按住 Shift 点末项可连选。新范围从下一轮生效。\n"
+                + "• 「设置 → 自由练习」按住 Shift 可跨书连选。Ctrl+Enter 保存并开始，Ctrl+S 仅保存。有未完成题单时，确认结算后才会开新一轮。\n"
                 + "• 输入答案后按 Enter。例句留空时按 " + ShortcutText((Keys)keys.exampleHintKey) + " 可分步看提示，有内容则直接提交。\n"
                 + "• 词组默认接受斜线变体、可选括号和代词，例如 dive into / in 可答 dive in。例句要用句中词形。\n"
                 + "• 设置中的“答题与归档”可以关闭词组宽松判定，也可添加手动答案。\n\n"
@@ -4009,7 +4034,8 @@ namespace EnglishDictationTool
                 }
 
 #endif
-                if (args.Length > 0 && args[0].StartsWith("--", StringComparison.Ordinal)) return 2;
+                bool openFree = args.Length == 1 && args[0] == "--free-settings";
+                if (!openFree && args.Length > 0 && args[0].StartsWith("--", StringComparison.Ordinal)) return 2;
                 string project = AppPaths.FindProjectRoot();
                 if (OlderWindowStillOpen())
                 {
@@ -4043,6 +4069,8 @@ namespace EnglishDictationTool
                                 Application.Exit();
                             });
                         };
+                        if (openFree)
+                            main.Shown += delegate { main.BeginInvoke((Action)main.OpenFreeSettings); };
                         Application.Run(main);
                     }
                 }
@@ -4056,7 +4084,7 @@ namespace EnglishDictationTool
                         error.ToString(), Encoding.UTF8);
                 }
                 catch { }
-                if (args.Length == 0 || args[0] == "--restore-from")
+                if (args.Length == 0 || args[0] == "--restore-from" || args[0] == "--free-settings")
                     MessageBox.Show("程序无法继续运行。请保留当前目录和 main-error.log。\n" + error.Message,
                         "大英默写器", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return 1;

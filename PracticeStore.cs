@@ -26,6 +26,7 @@ namespace EnglishDictationTool
         private DateTime _createdAt;
         public DateTime createdAt { get { return _createdAt; } set { _createdAt = LocalClock.At(value); } }
         public string kind { get; set; }
+        public string rangeLabel { get; set; }
         public string studyDate { get; set; }
         public bool active { get; set; }
         public bool paused { get; set; }
@@ -51,6 +52,13 @@ namespace EnglishDictationTool
         public List<WordEntry> recent { get; set; }
     }
 
+    // Read-only compatibility with the first preview. No new practice can be parked.
+    internal sealed class PausedPractice
+    {
+        public PracticeSessionState session { get; set; }
+        public List<PracticeUndo> undo { get; set; }
+    }
+
     internal sealed class PracticeState
     {
         public int version { get; set; }
@@ -58,6 +66,7 @@ namespace EnglishDictationTool
         public List<PracticeUndo> undo { get; set; }
         public List<PracticeAttempt> attempts { get; set; }
         public List<PracticeSessionState> completed { get; set; }
+        public List<PausedPractice> held { get; set; }
     }
 
     internal sealed class PracticeStore
@@ -66,6 +75,7 @@ namespace EnglishDictationTool
         private PracticeState state;
         private string archivedAttempts;
         private string archivedSessions;
+        private string heldJson;
         private int archiveLength;
         private string deckJson;
         private string undoJson;
@@ -138,8 +148,21 @@ namespace EnglishDictationTool
             if ((saved.attempts != null && saved.attempts.Any(a => a == null))
                 || (saved.completed != null && saved.completed.Any(s => s == null))
                 || (saved.undo != null && saved.undo.Any(f => f == null || f.word == null))) return false;
-            if (saved.current == null || !saved.current.active) return true;
-            var engine = saved.current.engine;
+            if (saved.held != null && saved.held.Count != 0)
+            {
+                var ids = new HashSet<string>((saved.completed ?? new List<PracticeSessionState>()).Select(x => x.id));
+                if (saved.current != null) ids.Add(saved.current.id);
+                foreach (var row in saved.held)
+                    if (row == null || row.session == null || !row.session.active || !row.session.paused
+                        || string.IsNullOrWhiteSpace(row.session.id) || !ids.Add(row.session.id)
+                        || !ReadableDeck(row.session.engine)
+                        || (row.undo != null && row.undo.Any(f => f == null || f.word == null))) return false;
+            }
+            return saved.current == null || !saved.current.active || ReadableDeck(saved.current.engine);
+        }
+
+        private static bool ReadableDeck(PracticeEngineSnapshot engine)
+        {
             return engine != null && engine.deck != null && engine.currentIndex >= 0
                 && engine.currentIndex <= engine.deck.Count && engine.deck.All(x => x != null);
         }
@@ -158,10 +181,39 @@ namespace EnglishDictationTool
             get
             {
                 foreach (var session in Completed) yield return session;
-                if (Current != null && Current.active) yield return Current;
+                if (Active != null) yield return Active;
                 if (Drills != null)
                     foreach (var session in Drills.AllSessions) yield return session;
             }
+        }
+
+        internal PracticeSessionState Active
+        {
+            get { return Current != null && Current.active ? Current : null; }
+        }
+
+        // Called inside the same save as the new settings and the timer checkpoint.
+        // Consent applies only to the round whose progress was shown to the user.
+        internal void StartConfirmed(GameEngine prepared, string kind, string range, PracticeSessionState confirmed)
+        {
+            if (prepared == null || prepared.CurrentDeck.Count == 0)
+                throw new InvalidOperationException("新范围没有可练习的题目。");
+            if (!ReferenceEquals(Active, confirmed))
+                throw new InvalidOperationException("当前题单已变化，请重新确认。");
+            ProgressFiles.Run(Path.GetDirectoryName(path), delegate
+            {
+                if (confirmed != null)
+                {
+                    confirmed.input = string.Empty;
+                    confirmed.revealStage = 0;
+                    confirmed.dictationMeaningShown = false;
+                    confirmed.feedback = null;
+                    confirmed.viewedAttemptIndex = null;
+                    FinishCurrent();
+                }
+                Begin(prepared, kind);
+                Current.rangeLabel = range;
+            });
         }
 
         public void Begin(GameEngine engine, string kind = "free")
@@ -499,7 +551,7 @@ namespace EnglishDictationTool
             if (deckJson == null)
                 deckJson = json.Serialize(new { engine.deck, engine.examples, engine.modes }).Substring(1);
             var data = new StringBuilder(1024);
-            json.Serialize(new { session.id, session.createdAt, session.kind, session.studyDate, session.active,
+            json.Serialize(new { session.id, session.createdAt, session.kind, session.rangeLabel, session.studyDate, session.active,
                 session.paused, session.input, session.revealStage, session.dictationMeaningShown,
                 session.activeMilliseconds, session.feedback, session.viewedAttemptIndex }, data);
             data.Length--;
@@ -553,7 +605,15 @@ namespace EnglishDictationTool
                 if (count > 1) output.Add(",");
                 output.Add(current);
             }
-            output.Add("]}");
+            output.Add("]");
+            // Do not discard older preview data if a user restores such a backup.
+            if (state.held != null && state.held.Count != 0)
+            {
+                if (heldJson == null) heldJson = json.Serialize(state.held);
+                output.Add(",\"held\":");
+                output.Add(heldJson);
+            }
+            output.Add("}");
             return string.Concat(output.ToArray());
         }
 

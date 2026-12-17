@@ -1,10 +1,12 @@
 # 大英默写器 KRY 增强版
 
-**v2.1.1 本地修复版 · Windows x64**　支持离线学习、跨书选单元和错题循环。日常练习、判题和统计在本机完成。基于 [Lucent-Snow 的 ZJU 大英默写器](https://github.com/Lucent-Snow/ZJU-English-dictation-tool) 开发，与原项目没有官方关联。
+**v2.1.2 本机正式版 · Windows x64**　支持离线学习、跨书选单元和错题循环。日常练习、判题和统计在本机完成。基于 [Lucent-Snow 的 ZJU 大英默写器](https://github.com/Lucent-Snow/ZJU-English-dictation-tool) 开发，与原项目没有官方关联。
+
+首页选「自由练习」，点「练习设置」。按 **Ctrl + Enter** 或点「保存并开始」直接答第一题。有未完成题单时先核对已答题数和正确率。点「结算并开始」才会结束旧题单，未答题不计错。按 Esc 返回设置，刚才的勾选会保留。按 **Ctrl + S** 或点「仅保存」只保存选项。用 `main.exe --free-settings` 可以直达设置。
 
 只选例句填空时，缺少可用例句的词会自动改练拼写。「设置 → 自由练习」顶部会显示本轮覆盖词数和题数。旧题单保持原样。需要补练时，勾选原有单元和内容，点「只补缺例句词」即可另开一轮。详见[修复记录](CHANGELOG.md)。
 
-下方下载链接指向已发布的 v2.1.0，不含本次补题修复。
+下方下载链接指向 v2.1.0。该版本尚未包含 v2.1.1 的例句补题和 v2.1.2 的结算确认。
 
 [下载完整包](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.1.0/ZJU-English-dictation-tool_kry-advanced-v2.1.0-full.zip) · [下载升级包](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.1.0/ZJU-English-dictation-tool_kry-advanced-v2.1.0-upgrade.zip) · [SHA-256 校验值](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.1.0/SHA256SUMS.txt) · [GitHub Release](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/tag/v2.1.0)
 

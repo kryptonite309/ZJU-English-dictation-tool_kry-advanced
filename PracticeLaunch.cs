@@ -53,13 +53,20 @@ namespace EnglishDictationTool
         private void SelectPractice(PracticeStore destination)
         {
             if (practice == destination) return;
-            ProgressFiles.Run(projectRoot, delegate
-            {
-                if (practice.Current != null && practice.Current.active)
-                    practice.SavePosition(engine, freeHistoryIndex < 0 ? inputLine.Text : practice.Current.input,
-                        exampleRevealStage, freeDictationMeaningShown, true);
-                if (freeLearningTimer != null) freeLearningTimer.StopAndCommit();
-            });
+            ProgressFiles.Run(projectRoot, SaveRoundBeforeSwitch);
+            ResetPracticeWindow(destination, true);
+        }
+
+        private void SaveRoundBeforeSwitch()
+        {
+            if (practice.Current != null && practice.Current.active)
+                practice.SavePosition(engine, freeHistoryIndex < 0 ? inputLine.Text : practice.Current.input,
+                    exampleRevealStage, freeDictationMeaningShown, true);
+            if (freeLearningTimer != null) freeLearningTimer.StopAndCommit();
+        }
+
+        private void ResetPracticeWindow(PracticeStore destination, bool restore)
+        {
             if (freeLearningTimer != null) { freeLearningTimer.Dispose(); freeLearningTimer = null; }
             freePronouncer.Stop();
             ClearFreeSummary();
@@ -77,16 +84,27 @@ namespace EnglishDictationTool
             freePracticeWindow.SetModule("free");
             freeProgress.ResetFeedback(ledger.Snapshot(DateTime.Now));
             logArea.ClearContent();
-            AppendToLog("在「练习设置」中可跨书勾选单元。选好题型后，点击「开始自由练习」。", "normal");
-            RestoreFreePracticeIfNeeded();
+            AppendToLog("在「练习设置」中选好范围后点「保存并开始」。有未完成题单时，会先询问是否结算。", "normal");
+            if (restore) RestoreFreePracticeIfNeeded();
             UpdateFreeHistoryButtons();
             UpdateFreeFavoriteButton();
             RefreshModeSelection();
         }
 
+        private void ShowSavedRound(GameEngine prepared)
+        {
+            engine.RestoreState(prepared.ExportState());
+            ShowPreparedDeck(regularPractice.Current.kind);
+        }
+
         private void BeginPreparedDeck(string kind)
         {
             practice.Begin(engine, kind);
+            ShowPreparedDeck(kind);
+        }
+
+        private void ShowPreparedDeck(string kind)
+        {
             freeHistoryIndex = -1; freeFeedback = null; freePaused = false;
             freeEndButton.Enabled = true;
             freePauseOverlay.Visible = false;
