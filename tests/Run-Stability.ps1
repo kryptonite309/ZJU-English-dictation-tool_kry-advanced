@@ -84,9 +84,14 @@ Set-Content -LiteralPath "$folder\data\book-test\u1.csv" -Encoding UTF8 -Value @
 & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /r:System.Web.Extensions.dll "/out:$folder\PauseProbe.exe" "$PSScriptRoot\PauseHintRegressionProbe.cs"
 if ($LASTEXITCODE -ne 0) { throw 'Pause probe compilation failed.' }
 Invoke-IsolatedTest 'pause' "$folder\PauseProbe.exe" @("$folder\main.exe",$folder)
-foreach ($name in 'functional','bindings','archives','flow','palettes','books','coverage','quick-start','retry','video','soak') {
+foreach ($name in 'functional','bindings','archives','flow','palettes','books','coverage','quick-start','voice-pack','retry','video','soak') {
     if ($SkipVideo -and $name -in 'video','soak') { continue }
     $folder = New-IsolatedTestFolder $name
+    if ($name -eq 'voice-pack') {
+        foreach ($item in 'book2','book3','parts_of_speech.csv') {
+            Copy-Item -LiteralPath (Join-Path $data $item) -Destination "$folder\data" -Recurse
+        }
+    }
     Copy-Item -LiteralPath "$build\StabilityTests.exe" -Destination $folder
     Invoke-IsolatedTest $name "$folder\StabilityTests.exe" @($name)
 }

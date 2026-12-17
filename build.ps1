@@ -49,6 +49,7 @@ if ($StabilityTests) {
     $target = @("/target:exe", "/main:EnglishDictationTool.StabilityTests",
         "$sourceDirectory\V134Tests.cs",
         "$sourceDirectory\tests\StabilityTests.cs",
+        "$sourceDirectory\tests\VoicePackTests.cs",
         "$sourceDirectory\tests\FlowTests.cs",
         "$sourceDirectory\tests\FreePracticeRangeTests.cs",
         "$sourceDirectory\tests\FreeRetryTests.cs",
@@ -78,6 +79,21 @@ if ($RegressionBuild) {
 if ($IsolatedPreview) {
     $target += "/define:ISOLATED_PREVIEW"
 }
+
+$voiceAssets = Join-Path $sourceDirectory 'android\app\src\main\assets'
+$decoder = Join-Path $sourceDirectory 'third_party\Concentus'
+$hash = (Get-FileHash -LiteralPath "$decoder\Concentus.dll" -Algorithm SHA256).Hash
+if ($hash -ne 'B536A1E869D447147333864451C51CEAB4804957857DD97914751FBA32EBE0CC') {
+    throw 'Concentus 1.1.7 校验失败。请重新获取项目中的解码库。'
+}
+$target += @(
+    "$sourceDirectory\VoicePack.cs",
+    "/resource:$voiceAssets\voices.kry,Kry.voices.kry",
+    "/resource:$voiceAssets\voice-index.json,Kry.voice-index.json",
+    "/resource:$decoder\Concentus.dll,Kry.Concentus.dll",
+    "/resource:$decoder\LICENSE.txt,Kry.Concentus.LICENSE.txt",
+    "/resource:$sourceDirectory\THIRD_PARTY_NOTICES.md,Kry.NOTICES.txt"
+)
 
 & $compiler `
     /nologo `

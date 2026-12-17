@@ -1,0 +1,4 @@
+THIRD_PARTY_NOTICES.md text eol=lf
+*.dll binary
+*.kry binary
+third_party/Concentus/LICENSE.txt text eol=lf

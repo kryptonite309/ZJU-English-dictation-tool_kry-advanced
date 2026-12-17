@@ -162,6 +162,71 @@ class KryAppTest {
         assertEquals(0,restored.active)
     }
 
+    @Test fun masteryDoesNotAskOrStealInputAndDoubleTapIsSafe() {
+        open(listOf(Word("apple","苹果"), Word("book","书"), Word("rain","雨")))
+        var old = ""
+        main {
+            val input = edit()
+            old = vm.game!!.run.id
+            input.setText("app")
+            hit("斩")
+            hit("斩")
+            assertEquals(1, vm.game!!.position.current)
+            assertSame(input, edit())
+            assertFalse(gameDialog)
+            assertTrue(children(surface).filterIsInstance<MasteryRibbon>().single().isShown)
+            assertEquals("已掌握 apple", children(surface).filterIsInstance<MasteryRibbon>().single().contentDescription)
+            assertTrue(input.hasFocus())
+            assertTrue(vm.game!!.earned.isEmpty())
+            assertEquals(0, vm.game!!.streak)
+        }
+        // Wait for a real layout pass. A MATCH_PARENT badge used to displace the entire quiz.
+        instrumentation.waitForIdleSync()
+        main {
+            val ribbon = children(surface).filterIsInstance<MasteryRibbon>().single()
+            assertTrue("ribbon must stay in the status row", ribbon.height in dp(24)..dp(30))
+            assertTrue("answer must stay on screen", edit().getGlobalVisibleRect(android.graphics.Rect()))
+            assertTrue("the question must still have room", children(surface)
+                .filterIsInstance<android.widget.ScrollView>().any { it.isShown && it.height > dp(30) })
+        }
+        barrier()
+        assertEquals(Box.MASTER, testStore.dao.mark("apple")!!.group)
+        assertNull(testStore.dao.mark("book"))
+        assertEquals(0L, testStore.dao.countAttempts())
+        main { hit("撤销上一步") }
+        await { vm.busy == null && vm.game?.position?.current == 0 && quiz != null }
+        main { assertEquals("app", edit().text.toString()) }
+        assertNull(testStore.dao.mark("apple"))
+        assertEquals("app", testStore.resume(old).position.draft)
+    }
+
+    @Test fun finalMasterHasInlineUndoOnReportEvenAfterRotation() {
+        open(listOf(Word("apple","苹果")))
+        var id = ""
+        main {
+            id = vm.game!!.run.id
+            edit().setText("ap")
+            hit("斩")
+        }
+        await { route.page == Page.REPORT && vm.busy == null }
+        assertEquals(Box.MASTER, testStore.dao.mark("apple")!!.group)
+        assertNull(testStore.dao.active(Slot.FREE.name))
+        assertEquals(0L, testStore.dao.countAttempts())
+        scenario.recreate()
+        await { route.page == Page.REPORT && vm.busy == null }
+        main { hit("撤销这次斩") }
+        await { route.page == Page.GAME && quiz != null && vm.busy == null }
+        main {
+            assertEquals(id,vm.game!!.run.id)
+            assertEquals("ap",edit().text.toString())
+            assertEquals(0, vm.game!!.position.current)
+            assertEquals(0, vm.game!!.undoCount)
+        }
+        assertNull(testStore.dao.mark("apple"))
+        assertEquals(id, testStore.dao.activeRuns().single().run.id)
+        assertEquals(0L, testStore.dao.countAttempts())
+    }
+
     @Test fun previewDoesNotSendEnterToPause() {
         val words = listOf(Word("apple","苹果"),Word("book","书"))
         main { launchGame(Slot.NEW,"预览回车",words,listOf(Mode.SPELL),true) }

@@ -133,6 +133,11 @@ data class PlayData(
     val run: Run, val deck: Deck, val position: Position, val metrics: RunMetrics, val undoCount: Int,
     val day: Long, val today: Set<String>
 )
+/** Exists only for the report that immediately follows a one-tap mastery. */
+data class FinalMaster(
+    val closed: Run, val before: Position, val word: Word, val original: Mark?, val applied: Mark,
+    val history: List<Undo>, val priorMarks: Map<String, Mark?>,
+)
 data class Commit(val move: Change, val run: Run, val o: Options, val now: Long, val elapsed: Long)
 
 private fun Mark.saved() = arrayOfJson(box, rightCount, wrongCount, streak, learned, lastTime).toString()
@@ -220,9 +225,10 @@ class Progress(val db: StudyDb, private val builtIn: List<Chapter>, private val 
     }
 
     /** Queue, grade, daily counters, duration and undo information are one SQLite commit. */
-    fun commit(event: Commit) = atomic {
+    fun commit(event: Commit): FinalMaster? = atomic {
         val (change, run, o, now, elapsed) = event
-        if (!dao.isOpen(run.id)) return@atomic
+        if (!dao.isOpen(run.id)) return@atomic null
+        var finalMaster: FinalMaster? = null
         val (before, after, card, move, verdict) = change
         val word = card.word.id
         if (change.undoable) {
@@ -238,7 +244,16 @@ class Progress(val db: StudyDb, private val builtIn: List<Chapter>, private val 
                 dao.save(mark.recorded(verdict.correct, run.kind == Slot.NEW, now, o))
                 dao.insert(attempt)
             } else {
-                if (move == Move.MASTER) dao.save(mark.copy(box = Box.MASTER.name, lastTime = now))
+                if (move == Move.MASTER) {
+                    val applied = mark.copy(box = Box.MASTER.name, lastTime = now)
+                    if (after.done) {
+                        // Closing a round discards its undo stack. Keep its five entries only on the live report.
+                        val history = dao.recentUndo(run.id)
+                        val priorMarks = history.map { it.word }.distinct().associateWith { dao.mark(it) }
+                        finalMaster = FinalMaster(run, before, card.word, old, applied, history, priorMarks)
+                    }
+                    dao.save(applied)
+                }
                 0L
             }
             if (move != Move.PASS) dao.invalidate(run.id, word)
@@ -248,7 +263,27 @@ class Progress(val db: StudyDb, private val builtIn: List<Chapter>, private val 
             dao.trim(run.id)
         }
         sync(run, after, now, elapsed)
+        finalMaster
     }
+
+    fun undoFinalMaster(action: FinalMaster): PlayData = atomic {
+        val closed = action.closed
+        // Never overwrite a newer queue or a later notebook edit. The original elapsed time is already booked.
+        require(closed.ended != 0L && !closed.early && dao.run(closed.id) == closed &&
+            dao.active(closed.slot) == null && !dao.isOpen(closed.id) &&
+            dao.mark(action.word.id) == action.applied) { "题单或单词归属已改变，请在单词本中调整" }
+        val run = closed.copy(ended = 0L)
+        val deck = deck(run.id)
+        require(action.before.card(deck).word.id == action.word.id)
+        if (action.original == null) dao.deleteMark(action.word.id) else dao.save(action.original)
+        // Restore only the uninterrupted suffix that has not changed since the report opened.
+        action.history.takeWhile { dao.mark(it.word) == action.priorMarks[it.word] }
+            .asReversed().forEach { dao.insert(it.copy(seq = 0)) }
+        dao.update(run)
+        dao.save(front(run.id, action.before, System.currentTimeMillis()))
+        playData(run, deck, action.before)
+    }
+
     fun checkpoint(run: Run, pos: Position, now: Long, delta: Long) = atomic {
         // Never resurrect a closed round from a late lifecycle callback.
         if (dao.isOpen(run.id)) sync(run, pos, now, delta)

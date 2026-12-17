@@ -28,6 +28,8 @@ class QuizView(val activity: KryActivity, private val root: Stack, val game: Gam
     private lateinit var subtitle: TextView
     private lateinit var progress: Track
     private lateinit var message: TextView
+    private lateinit var mastery: MasteryRibbon
+    private var lastMasterAt = -1000L
     private lateinit var star: Icon
     private lateinit var undo: Icon
     private lateinit var field: EditText
@@ -130,14 +132,20 @@ class QuizView(val activity: KryActivity, private val root: Stack, val game: Gam
             gap(if (compact) 0 else 4)
             progress = track(p.ink,0f,4)
             gap(if (compact) 4 else 10)
-            row {
-                minimumHeight = a.dp(if (compact) 20 else 27)
+            val status = add(FrameLayout(a))
+            val ribbonHeight = a.dp(if (compact) 25 else 29)
+            val detail = Stack(a, true).apply {
+                minimumHeight = ribbonHeight
                 subtitle = label("",13,p.dim,weight = 1f)
                 message = label("",13,p.dim,bold=true)
                 message.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
                 message.maxWidth = a.dp(if (a.small) 160 else 215)
                 message.gravity = Gravity.END
             }
+            status.addView(detail, FrameLayout.LayoutParams(FULL, FIT))
+            // MATCH_PARENT here can expand the wrapping row to the full height of the quiz.
+            mastery = MasteryRibbon(a, detail)
+            status.addView(mastery, FrameLayout.LayoutParams(FULL, ribbonHeight, Gravity.CENTER_VERTICAL))
             viewport = add(ScrollView(a).apply {
                 isFillViewport = true
                 addOnLayoutChangeListener { _,l,t,r,b,l0,t0,r0,b0 ->
@@ -374,7 +382,10 @@ class QuizView(val activity: KryActivity, private val root: Stack, val game: Gam
         g.position = after
         if (after.done) g.run = g.run.copy(ended = now)
         val event = Commit(delta,g.run,rules,now,time)
-        vm.persist { commit(event) }
+        vm.persist {
+            val last = commit(event)
+            if (last != null) g.lastMaster = last
+        }
         a.speech.stop()
         vm.audioProblem = null
         if (delta.undoable) g.undoCount = minOf(5,g.undoCount + 1)
@@ -401,7 +412,12 @@ class QuizView(val activity: KryActivity, private val root: Stack, val game: Gam
                 g.streak = 0
             }
         }
-        if (after.done) a.finishReport(g.run.id) else bind()
+        mastery.clear()
+        if (mode == Move.MASTER) haptic(true)
+        if (after.done) a.finishReport(g.run.id) else {
+            bind()
+            if (mode == Move.MASTER) mastery.celebrate(card.word.term)
+        }
     }
 
     private fun updateStar(card: Card) {
@@ -423,9 +439,11 @@ class QuizView(val activity: KryActivity, private val root: Stack, val game: Gam
     }
     private fun master() {
         if (!enabled() || g.position.feedback) return
-        a.confirm("标记为已掌握？","将移出本轮里这个词的全部题目。可以在单词本修改归属。","斩") {
-            move(Move.MASTER)
-        }
+        val now = SystemClock.uptimeMillis()
+        // Guard just the mastery button against a double tap. The next answer is immediately live.
+        if (now - lastMasterAt < 280L) return
+        lastMasterAt = now
+        move(Move.MASTER)
     }
     private fun undo() {
         if (!enabled()) return
@@ -491,6 +509,7 @@ class QuizView(val activity: KryActivity, private val root: Stack, val game: Gam
     }
     fun cancelDraft() { a.ui.removeCallbacks(saveText) }
     fun close() {
+        mastery.clear()
         resetSentence()
         root.keyHandler = null
         closed = true

@@ -227,8 +227,8 @@ namespace EnglishDictationTool
 
         internal static string Definition(WordEntry word)
         {
-            // A stray comma in three bundled rows shifted the translation
-            // into the example column. Do not rewrite the stored word or key.
+            // Old saved sessions can still contain the shifted columns. Display their original
+            // definition without rewriting the saved question, notebook entry or key.
             string definition = word.chinese ?? string.Empty;
             if (((definition == "etc." && (word.english == "cheat death / fate"
                 || word.english == "rise to prominence / fame / power"))
@@ -697,6 +697,24 @@ namespace EnglishDictationTool
                 string english = Sanitize(GetCell(row, englishIndex));
                 if (string.IsNullOrWhiteSpace(english)) continue;
                 string chinese = Sanitize(GetCell(row, chineseIndex));
+                string examples = hasExamples ? Sanitize(GetCell(row, examplesIndex)) : string.Empty;
+                // Three legacy rows in the bundled three-column format have an unquoted extra field.
+                // Read the actual translation and original example without editing CSVs or old sessions.
+                if (rows[0].Count == 3 && englishIndex == 0 && chineseIndex == 1 && hasExamples
+                    && examplesIndex == 2 && !examples.Contains("[[") && Regex.IsMatch(examples, @"[\u4e00-\u9fff]"))
+                {
+                    if (row.Count == 4 && chinese == "etc." && (english == "cheat death / fate"
+                        || english == "rise to prominence / fame / power") && row[3].Contains("[["))
+                    {
+                        chinese = examples;
+                        examples = Sanitize(row[3]);
+                    }
+                    else if (row.Count == 3 && chinese == "/meɪn/" && english == "Maine")
+                    {
+                        chinese = examples;
+                        examples = string.Empty;
+                    }
+                }
                 string explicitPart = hasPartOfSpeech
                     ? PartOfSpeech.Normalize(GetCell(row, partOfSpeechIndex)) : string.Empty;
                 string mappedPart;
@@ -707,7 +725,7 @@ namespace EnglishDictationTool
                 {
                     english = english,
                     chinese = chinese,
-                    examples = hasExamples ? Sanitize(GetCell(row, examplesIndex)) : string.Empty,
+                    examples = examples,
                     partOfSpeech = explicitPart.Length > 0
                         ? (PartOfSpeech.IsPhrase(english) ? string.Empty : explicitPart)
                         : PartOfSpeech.SelectForDefinition(english, chinese, mappedPart)
@@ -1683,7 +1701,7 @@ namespace EnglishDictationTool
             ledger = new LearningLedger(study, practice);
             updater = new UpdateService(projectRoot, backups);
             freePronunciationSettings = new PronunciationStore(projectRoot).Settings;
-            freePronouncer = new WordPronouncer(freePronunciationSettings);
+            freePronouncer = new WordPronouncer(freePronunciationSettings, this, FreeSpeechUnavailable);
             keybindings = LoadKeybindings();
 
             Text = "大英默写器  KRY 增强版 " + UpdateService.DisplayVersion;
@@ -2330,7 +2348,7 @@ namespace EnglishDictationTool
             if (UsesFreeRetrySettings) engine.RetryOnWrong = study.Settings.freeRetryOnWrong;
             if (freePronouncer != null) freePronouncer.Dispose();
             freePronunciationSettings = new PronunciationStore(projectRoot).Settings;
-            freePronouncer = new WordPronouncer(freePronunciationSettings);
+            freePronouncer = new WordPronouncer(freePronunciationSettings, this, FreeSpeechUnavailable);
             if (!freePaused && freeFeedback == null && freeHistoryIndex < 0 && currentWord != null
                 && practice.Current != null && practice.Current.active)
                 DisplayedFreeTaskIsCurrent();
@@ -2393,7 +2411,7 @@ namespace EnglishDictationTool
                 : study.DictationEnabled(kind);
             if (!enabled) return true;
             PronunciationSettings settings = new PronunciationStore(projectRoot).Settings;
-            if (settings.enabled && WordPronouncer.GetEnglishVoices().Count > 0) return true;
+            if (settings.enabled && WordPronouncer.HasVoices()) return true;
             bool hasAlternative = free
                 ? (resuming ? practice.Current.engine.modes.Any(x => x != "dictation")
                     : questionExample.Checked || questionWord.Checked)
@@ -2597,18 +2615,20 @@ namespace EnglishDictationTool
             if (freeHistoryIndex >= 0) return;
             if (freeFeedback != null || freePaused || freeSummary != null) return;
             if (!DisplayedFreeTaskIsCurrent()) return;
+            freePronouncer.Stop();
             WordEntry mastered = null;
             practice.RecordAction(engine, notebooks, study.Settings.undoLimit, delegate
             {
                 mastered = engine.MasterCurrent();
-                if (mastered != null)
-                    AppendToLog(appearance.Prompt("mastered", mastered, null), "mastered");
                 AskNextQuestion();
             });
             if (mastered == null)
             {
                 AppendToLog("当前没有可斩的单词。", "normal");
+                return;
             }
+            freeProgress.ShowMastered(appearance.MasteryDetail(mastered), ledger.Snapshot(DateTime.Now),
+                study.Settings.reduceMotion);
         }
 
         private static FlowLayoutPanel SettingsColumn()
@@ -2928,7 +2948,7 @@ namespace EnglishDictationTool
         {
             if (!includeDictation) return true;
             PronunciationSettings settings = new PronunciationStore(projectRoot).Settings;
-            if (settings.enabled && WordPronouncer.GetEnglishVoices().Count > 0) return true;
+            if (settings.enabled && WordPronouncer.HasVoices()) return true;
             bool hasAlternative = study.Settings.problemFreeExample
                 || study.Settings.problemFreeSpelling;
             if (!ConfirmDictationFallback(settings.enabled, hasAlternative, false, true)) return false;
@@ -2975,6 +2995,7 @@ namespace EnglishDictationTool
 
         private void AskNextQuestion()
         {
+            freePronouncer.Stop();
             freeHistoryIndex = -1;
             freeFeedback = null; freeNextButton.Enabled = false; freeNextButton.Text = "下一题"; freeReplayButton.Enabled = false;
             inputLine.Enabled = true;
@@ -3387,6 +3408,18 @@ namespace EnglishDictationTool
             UpdateFreeHistoryButtons(); UpdateFreeFavoriteButton();
         }
 
+        private void FreeSpeechUnavailable(string error)
+        {
+            if (freePaused || freeFeedback != null || freeSummary != null) return;
+            if (IsFreeDictationActive())
+            {
+                freeDictationMeaningShown = true;
+                ReprintCurrentQuestion();
+                AppendToLog(error + " 本题请按中文释义拼写。", "normal");
+            }
+            else AppendToLog(error, "normal");
+        }
+
         private void ReplayFreeWord()
         {
             if (freePaused || !freePronunciationSettings.enabled) return;
@@ -3795,7 +3828,7 @@ namespace EnglishDictationTool
                 + "• 设置里按 Ctrl + F 搜索，Ctrl + S 保存。打开“外观”可预览四套配色并编辑字体与壁纸。\n"
                 + "• 想减少切题动效，打开“每日计划”中的“计时与动效”。达标提示会保留。\n\n"
                 + "离线和备份\n"
-                + "日常学习、复盘和词书导入均在本机运行。听写需系统英文语音。" + ShortcutText((Keys)keys.manualBackupKey) + " 可手动备份，"
+                + "日常学习、复盘和词书导入均在本机运行。听写自带美音和英音。" + ShortcutText((Keys)keys.manualBackupKey) + " 可手动备份，"
                 + "迁移电脑前请先退出并复制整个程序目录。\n\n"
                 + (UpdateService.IsolatedPreview ? "体验版单独保存进度和设置，不会写回正式版。\n\n" : "")
                 + "项目与联系\n"

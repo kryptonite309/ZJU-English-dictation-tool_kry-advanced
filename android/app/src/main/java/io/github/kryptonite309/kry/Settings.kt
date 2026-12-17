@@ -31,7 +31,7 @@ fun KryActivity.settings(c: Stack) = with(c) {
     card(0) {
         item("新手练习",glyph=I.HINT,value=if (o.tutorial in 1..4) "继续" else "试做两题") { startGuide() }
         line(50)
-        item("关于大英默写器",glyph=I.INFO,value="v1.0.2") { go(Page.ABOUT) }
+        item("关于大英默写器",glyph=I.INFO,value="v1.1.0") { go(Page.ABOUT) }
     }
     gap(20)
     label("学习记录仅保存在这台设备上",13,p.dim,center=true)
@@ -99,7 +99,7 @@ fun KryActivity.about(c: Stack) = with(c) {
     card {
         label("大英默写器",24,bold=true)
         gap(6)
-        note("KRY 增强版   /   Android 1.0.2")
+        note("KRY 增强版   /   Android 1.1.0")
         gap(16)
         note("内置 book2 与 book3 共 32 个单元，合并后 1,544 个词条。学习、判题、统计和内置发音均可离线使用。")
     }
@@ -214,7 +214,7 @@ fun KryActivity.guide(c: Stack) = with(c) {
             note(if (vm.guideStar) "已点亮星标。演示不会写进收藏夹。" else "点右侧星标收藏，正式练习里可再点一次选择收藏夹。")
         }
         gap(14)
-        note("点击「斩」才会标记为已掌握。上方撤销按钮可以恢复最近的操作。")
+        note("点「斩」直接标记为已掌握，本轮不再重复。误点可按上方撤销。若斩掉最后一词，可在结算页撤销。")
     } else {
         label("把两册连起来练",22,bold=true)
         gap(14)

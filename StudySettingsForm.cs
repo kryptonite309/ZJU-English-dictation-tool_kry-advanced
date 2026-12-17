@@ -296,9 +296,9 @@ namespace EnglishDictationTool
                 return null;
             }
             bool dictation = options.freeDictation;
-            if (dictation && (!pronunciationDraft.enabled || WordPronouncer.GetEnglishVoices().Count == 0))
+            if (dictation && (!pronunciationDraft.enabled || !WordPronouncer.HasVoices()))
             {
-                string reason = !pronunciationDraft.enabled ? "单词朗读已关闭。" : "系统中没有可用的英语语音。";
+                string reason = !pronunciationDraft.enabled ? "单词朗读已关闭。" : "没有可用的英语语音。";
                 if (!options.freeExample && !options.freeSpelling)
                 {
                     footerHint.Text = reason + "请调整题型";
@@ -885,14 +885,14 @@ namespace EnglishDictationTool
         private void BuildPronunciationTab(TabControl tabs)
         {
             FlowLayoutPanel page = Page(tabs, "单词朗读");
-            page.Controls.Add(Label("使用 Windows 英语语音离线朗读。听写时只播放语音。", 720));
+            page.Controls.Add(Label("内置美音和英音，离线可用。导入的词条若无录音，会使用 Windows 英语语音。", 720));
             speechEnabled = Check("启用单词朗读", pronunciationDraft.enabled);
             speechAutomatic = Check("展示新单词时自动朗读一次", pronunciationDraft.automatic);
             page.Controls.Add(speechEnabled);
             page.Controls.Add(speechAutomatic);
             speechVoice = new DarkComboBox { Width = 390 };
             page.Controls.Add(Row("朗读音色", speechVoice, 420));
-            voiceHint = Label("这台电脑没有可用的英语语音。安装 Windows 英语语音后可离线使用。", 720);
+            voiceHint = Label("内置语音不可用，请重新下载完整包或安装 Windows 英语语音。", 720);
             voiceHint.Visible = false;
             page.Controls.Add(voiceHint);
             speechRate = Number(pronunciationDraft.rate, -10, 10);
@@ -915,12 +915,30 @@ namespace EnglishDictationTool
             updateVolume();
             page.Controls.Add(Row("朗读音量", volumeControl, 420));
             page.Controls.Add(Label("可在“快捷键”中更改重播按键。", 720));
-            page.Controls.Add(Button("试听 example", delegate { PreviewPronunciation(); }));
+            page.Controls.Add(Button("试听 " + VoicePack.PreviewWord, delegate { PreviewPronunciation(); }));
+            page.Controls.Add(Button("语音来源与许可", delegate
+            {
+                using (Form viewer = new Form { Text = "离线语音与第三方声明", StartPosition = FormStartPosition.CenterParent,
+                    Size = new Size(760, 560), MinimizeBox = false, ShowInTaskbar = false })
+                {
+                    viewer.Controls.Add(new TextBox { Multiline = true, ReadOnly = true, Dock = DockStyle.Fill,
+                        ScrollBars = ScrollBars.Vertical, BackColor = Theme.Background, ForeColor = Theme.Text,
+                        Text = (VoicePack.Text("NOTICES.txt") + "\n\nConcentus\n" + VoicePack.Text("Concentus.LICENSE.txt"))
+                            .Replace("\r\n", "\n").Replace("\n", Environment.NewLine) });
+                    viewer.ShowDialog(this);
+                }
+            }));
         }
 
         private void LoadVoices()
         {
-            speechVoice.Items.Add("自动选择英语语音");
+            bool bundled = VoicePack.Available;
+            speechVoice.Items.Add(bundled ? "自动 · 优先使用内置美音" : "自动选择英语语音");
+            if (bundled)
+            {
+                speechVoice.Items.Add(VoicePack.American);
+                speechVoice.Items.Add(VoicePack.British);
+            }
             foreach (string name in WordPronouncer.GetEnglishVoices()) speechVoice.Items.Add(name);
             voiceHint.Visible = speechVoice.Items.Count == 1;
             int selected = string.IsNullOrWhiteSpace(pronunciationDraft.voice)
@@ -973,9 +991,10 @@ namespace EnglishDictationTool
         {
             CollectPronunciation();
             if (speechPreview != null) speechPreview.Dispose();
-            speechPreview = new WordPronouncer(pronunciationDraft);
+            speechPreview = new WordPronouncer(pronunciationDraft, this,
+                delegate(string problem) { MessageBox.Show(this, problem, "朗读试听"); });
             string error;
-            if (!speechPreview.Speak("example", out error))
+            if (!speechPreview.Speak(VoicePack.PreviewWord, out error))
                 MessageBox.Show(this, error ?? "请先启用单词朗读。", "朗读试听");
         }
 

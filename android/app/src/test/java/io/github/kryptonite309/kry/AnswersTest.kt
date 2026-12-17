@@ -12,7 +12,7 @@ class AnswersTest {
 
     @Test fun desktopGradingParity() {
         val tests = cases("desktop-answers.json")
-        assertEquals(6554, tests.length())
+        assertEquals(6558, tests.length())
         val testedShortAnswer = mutableSetOf<String>()
         for (i in 0 until tests.length()) {
             val row = tests.getJSONArray(i)
@@ -48,7 +48,7 @@ class AnswersTest {
             assertEquals("Desktop example $i $row", questions, actual)
             count += actual.size
         }
-        assertEquals(1487, count)
+        assertEquals(1489, count)
     }
 
     @Test fun controlsAreIndependent() {

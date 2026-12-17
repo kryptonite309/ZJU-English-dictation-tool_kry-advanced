@@ -37,6 +37,7 @@ namespace EnglishDictationTool
 
     internal sealed class AppearanceSettings
     {
+        internal const string MasteryPrompt = "已斩并移入已掌握：{word}";
         public Dictionary<string, TextAppearance> text { get; set; }
         public Dictionary<string, BackgroundAppearance> backgrounds { get; set; }
         public Dictionary<string, string> prompts { get; set; }
@@ -77,7 +78,7 @@ namespace EnglishDictationTool
             settings.prompts = new Dictionary<string, string>();
             settings.prompts["correct"] = "✓ 正确：{answer}";
             settings.prompts["error"] = "正确答案  {answer}";
-            settings.prompts["mastered"] = "已斩并移入已掌握：{word}";
+            settings.prompts["mastered"] = MasteryPrompt;
             return settings;
         }
 
@@ -248,6 +249,14 @@ namespace EnglishDictationTool
             string candidate = Path.GetFullPath(Path.Combine(root, background.image));
             return candidate.StartsWith(folder, StringComparison.OrdinalIgnoreCase) && File.Exists(candidate)
                 ? candidate : null;
+        }
+
+        public string MasteryDetail(WordEntry word)
+        {
+            // The badge already names the action. Keep the shorter default and honour edited prompts.
+            string template;
+            return Settings.prompts.TryGetValue("mastered", out template) && template != AppearanceSettings.MasteryPrompt
+                ? Prompt("mastered", word, null) : GameEngine.CleanEnglish(word);
         }
 
         public string Prompt(string kind, WordEntry word, string input)

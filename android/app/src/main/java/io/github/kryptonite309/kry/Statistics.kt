@@ -235,6 +235,23 @@ fun KryActivity.report(c: Stack) = with(c) {
         if (result.answers == 0) { gap(13); note("未进行有效作答") }
     }
     gap(15)
+    round.lastMaster?.let { action ->
+        card(12) {
+            add(MasteryRibbon(a).apply { celebrate(action.word.term, persistent = true) }, h = 38)
+            gap(5)
+            link("撤销这次斩", p.ink) {
+                vm.work("正在恢复原题", {
+                    val game = undoFinalMaster(action)
+                    game to overview()
+                }) { (game, dashboard) ->
+                    vm.dashboard = dashboard
+                    vm.history = null
+                    startGame(game)
+                }
+            }
+        }
+        gap(12)
+    }
     val errors = round.attempts.filterNot { it.correct }.map { it.word }.toSet()
     if (errors.isNotEmpty()) {
         button("回练本轮错词 · ${errors.size} 词",glyph=I.RETRY) {

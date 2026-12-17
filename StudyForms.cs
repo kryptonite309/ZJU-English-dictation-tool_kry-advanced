@@ -341,7 +341,7 @@ namespace EnglishDictationTool
             manualBackup = backupAction;
             appearance = appearanceStore;
             pronunciationSettings = new PronunciationStore(AppPaths.FindProjectRoot()).Settings;
-            pronouncer = new WordPronouncer(pronunciationSettings);
+            pronouncer = new WordPronouncer(pronunciationSettings, this, SpeechUnavailable);
             openedListId = study.Active == null ? null : study.Active.id;
             StudyList restored = study.Active;
             feedback = restored == null ? null : restored.feedback;
@@ -866,6 +866,16 @@ namespace EnglishDictationTool
             SpeakShownWord();
         }
 
+        private void SpeechUnavailable(string error)
+        {
+            if (isPaused || summaryView != null || shown == null) return;
+            StudyTask task = store.CurrentTask();
+            if (task != null && task.mode == "dictation" && task.word == shown && feedback == null)
+                Append("当前词没有可用发音，请按中文释义拼写。\n" + PartOfSpeech.DisplayChinese(shown), Theme.Text);
+            else if (!speechWarningShown) Append(error, Theme.Text);
+            speechWarningShown = true;
+        }
+
         private void SpeakShownWord()
         {
             string error;
@@ -1110,7 +1120,8 @@ namespace EnglishDictationTool
             WordEntry mastered = store.MasterCurrent(DateTime.Now);
             if (mastered == null) return;
             ShowStep();
-            display.Add(appearance.Prompt("mastered", mastered, null), "mastered");
+            progress.ShowMastered(appearance.MasteryDetail(mastered), ledger.Snapshot(DateTime.Now),
+                store.Settings.reduceMotion);
         }
 
         private void Undo()

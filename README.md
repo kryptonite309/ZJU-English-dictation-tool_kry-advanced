@@ -1,26 +1,38 @@
 # 大英默写器 KRY 增强版
 
-**v2.1.2 本机正式版 · Windows x64**　支持离线学习、跨书选单元和错题循环。日常练习、判题和统计在本机完成。基于 [Lucent-Snow 的 ZJU 大英默写器](https://github.com/Lucent-Snow/ZJU-English-dictation-tool) 开发，与原项目没有官方关联。
+**Windows v2.2.0 · Android v1.1.0**　支持离线学习、跨书选单元和错题循环。日常练习、判题和统计在本机完成。基于 [Lucent-Snow 的 ZJU 大英默写器](https://github.com/Lucent-Snow/ZJU-English-dictation-tool) 开发，与原项目没有官方关联。
 
-首页选「自由练习」，点「练习设置」。按 **Ctrl + Enter** 或点「保存并开始」直接答第一题。有未完成题单时先核对已答题数和正确率。点「结算并开始」才会结束旧题单，未答题不计错。按 Esc 返回设置，刚才的勾选会保留。按 **Ctrl + S** 或点「仅保存」只保存选项。用 `main.exe --free-settings` 可以直达设置。
+## 下载
+
+| 使用场景 | 下载 | 安装方法 |
+| --- | --- | --- |
+| Windows x64 首次安装 | [完整包](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.2.0/ZJU-English-dictation-tool_kry-advanced-v2.2.0-full.zip) | 全部解压到新文件夹，运行 `main.exe` |
+| Windows 已有进度 | [升级包](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.2.0/ZJU-English-dictation-tool_kry-advanced-v2.2.0-upgrade.zip) | 退出程序并备份原目录，按[升级说明](#升级和保护记录)替换程序 |
+| Android 8.0 及以上 | [手机版 APK](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.2.0/KRY-Dictation-Android-v1.1.0.apk) | 直接安装，同签名旧版可覆盖升级，先导出完整备份 |
+
+[联合发布页](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/tag/v2.2.0) · [安装包校验值](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.2.0/SHA256SUMS.txt) · [新版指南](RELEASE_NOTES_v2.2.0.md) · [手机版使用与备份](android/README.md)
+
+## 新版先试这三处
+
+**离线朗读**　两个平台都内置了美音 Heart 和英音 Emma。Windows 进入「设置 → 单词朗读」试听 `consequently`，可调语速和音量。自动模式优先使用美音，之前指定的系统音色会保留。Android 不申请联网权限，两端分别保存学习进度。
+
+**斩词与撤销**　点击「斩」后直接进入下一词，金色印章显示刚刚掌握的词。Windows 默认按 Alt + J 斩词，Ctrl + Z 撤销。Android 点右上角的撤销箭头，斩掉最后一个词后可在当前结算页点「撤销这次斩」。手动掌握不会增加答对数。
+
+**自由练习**　首页选「自由练习」，点「练习设置」。按 **Ctrl + Enter** 或点「保存并开始」直接答第一题。有未完成题单时先核对已答题数和正确率。点「结算并开始」才会结束旧题单，未答题不计错。按 Esc 返回设置，刚才的勾选会保留。按 **Ctrl + S** 或点「仅保存」只保存选项。用 `main.exe --free-settings` 可以直达设置。
 
 只选例句填空时，缺少可用例句的词会自动改练拼写。「设置 → 自由练习」顶部会显示本轮覆盖词数和题数。旧题单保持原样。需要补练时，勾选原有单元和内容，点「只补缺例句词」即可另开一轮。详见[修复记录](CHANGELOG.md)。
 
-下方下载链接指向 v2.1.0。该版本尚未包含 v2.1.1 的例句补题和 v2.1.2 的结算确认。
-
-[下载完整包](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.1.0/ZJU-English-dictation-tool_kry-advanced-v2.1.0-full.zip) · [下载升级包](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.1.0/ZJU-English-dictation-tool_kry-advanced-v2.1.0-upgrade.zip) · [SHA-256 校验值](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.1.0/SHA256SUMS.txt) · [GitHub Release](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/tag/v2.1.0)
-
 **[从 v1.4.3 到 v2.1.0 的详细更新与升级指南](RELEASE_NOTES_v2.1.0.md)**　包含跨书练习示例、词组判定对照表、学习中心、实测响应时间与存档保护步骤。已有 v1.4.3 或 v2.0.0 可直接升级。
 
-## v2.1.0 先试这三处
+## Windows 常用操作
 
 - **跨书练习**　在「设置 → 自由练习」选择「词书与单元」，分别勾选不同词书里的单元。也可先勾选 book2 的 unit8-1，再切到 book3，按住 Shift 点 unit1-2，连续选中四个单元。新范围从下一轮生效。
 - **错题留到最后**　在同页「答题选项 → 答错后」选「列表末尾重练」，按 Ctrl + S 保存。从下次作答起，答错后可按 Enter 继续，原题会排到本轮末尾。重练仍错就再排一次。也可选「立即重练」或「不再重练」。
 - **反馈与外观**　绿色显示正确答案，红色标记错误输入，答对后直接进入下一题。设置里按 Ctrl + F 搜索，进入「外观」预览经典黑白、夜蓝、暖杏或薄荷。关闭「显示壁纸和视频背景」会保留原文件。主页「帮助」可回放五步新手教程。
 
-## 开始学习
+## Windows 开始学习
 
-**第一次使用** 运行需要 .NET Framework 4.8。请把完整包解压到可写的新文件夹，双击 `main.exe`。程序和 `data` 文件夹应在同一层。内含 book2 和 book3 共 32 个单元、1,550 条词条。完整包采用深色界面，省去视频壁纸。朗读与听写调用本机英语语音，缺少语音时可先用拼写和例句。
+**第一次使用** 运行需要 .NET Framework 4.8。请把完整包解压到可写的新文件夹，双击 `main.exe`。程序和 `data` 文件夹应在同一层。内含 book2 和 book3 共 32 个单元。各单元共 1,551 条，跨单元合并为 1,544 个不同词条，均有两种内置发音。完整包默认使用黑白界面，不含视频壁纸。导入的新词若没有内置录音，可使用 Windows 英语语音。
 
 **已有学习记录** 请先阅读下方的升级步骤，使用升级包或软件内更新。
 
@@ -58,7 +70,7 @@
 ## 升级和保护记录
 
 1. 退出原程序，将整个文件夹另存一份。为升级备份预留空间，尤其是使用视频壁纸时。
-2. v1.4.1、v1.4.3 和 v2.0.0 可以从「设置 → 程序更新」检查更新。v1.4.0 及更早版本建议手动升级。新安装默认关闭启动联网检查，原有用户保留原设置。
+2. v1.4.1、v1.4.3 和 v2.x 正式版可以从「设置 → 程序更新」检查更新。v1.4.0 及更早版本建议手动升级。新安装默认关闭启动联网检查，原有用户保留原设置。
 3. 手动升级时，先把升级包解压到临时目录，只把 `main.exe` 复制到原目录。原来的 `data`、学习记录、壁纸和备份全部保留。若缺少 `data/preserve-archived-progress-v1.4.0.flag`，从升级包补入即可。
 4. 从原目录启动。v2 首次检测到老记录时会先建立一份独立的手动备份。核对当前列表、草稿、收藏和学习统计。
 

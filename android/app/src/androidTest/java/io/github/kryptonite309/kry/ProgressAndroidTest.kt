@@ -270,6 +270,60 @@ class ProgressAndroidTest {
         assertEquals(1, progress.overview(day).today.firstTries)
     }
 
+    @Test fun consecutiveMasteryCanBeUndoneAcrossTheReport() {
+        reopenDisk()
+        val round = start(words.take(2))
+        val first = round.card.word.id
+        round.move(Move.MASTER, "first draft")
+        val second = round.card.word.id
+        val change = round.pos.writing("last draft").apply(round.deck, Move.MASTER, options, emptyList())
+        val closed = round.run.copy(ended = noon, elapsed = 2)
+        val action = progress.commit(Commit(change, closed, options, noon, 1))!!
+        assertEquals(0, dao.undoCount(round.id))
+        val back = progress.undoFinalMaster(action)
+        assertEquals("last draft", back.position.draft)
+        assertNull(dao.mark(second))
+        assertEquals(1, back.undoCount)
+        reopenDisk()
+        progress.undo(round.id)
+        val again = round.resume()
+        assertEquals("first draft", again.position.draft)
+        assertEquals(first, round.card.word.id)
+        assertNull(dao.mark(first))
+        assertEquals(0L, dao.countAttempts())
+    }
+
+    @Test fun finalMasterUndoRestoresMembershipAndRefusesStaleReport() {
+        reopenDisk()
+        dao.save(Mark(overeat.id, box = Box.OFTEN.name, lastTime = noon - 5))
+        val original = dao.mark(overeat.id)
+        fun finish(): FinalMaster {
+            val round = start(words.take(1))
+            val change = round.pos.writing("ove").apply(round.deck, Move.MASTER, options, emptyList())
+            assertTrue(change.after.done)
+            val run = round.run.copy(ended = noon, elapsed = 530)
+            return progress.commit(Commit(change,run,options,noon,530))!!
+        }
+        val action = finish()
+        val reopened = progress.undoFinalMaster(action)
+        assertEquals(original, dao.mark(overeat.id))
+        assertEquals("ove", reopened.position.draft)
+        assertThrows(IllegalArgumentException::class.java) { progress.undoFinalMaster(action) }
+        reopenDisk()
+        assertEquals(530L, progress.resume(reopened.run.id).run.elapsed)
+        assertEquals(530L,progress.overview(day).today.elapsed)
+        assertEquals(0L,dao.countAttempts())
+        progress.checkpoint(reopened.run.copy(ended=noon, early=true),reopened.position,noon,0)
+        val stale = finish()
+        progress.setBox(overeat.id, Box.WRONG)
+        assertThrows(IllegalArgumentException::class.java) { progress.undoFinalMaster(stale) }
+        assertEquals(Box.WRONG, dao.mark(overeat.id)!!.group)
+        val other = finish()
+        val live = start(words.takeLast(2))
+        assertThrows(IllegalArgumentException::class.java) { progress.undoFinalMaster(other) }
+        assertEquals(live.id,dao.activeRuns().single().run.id)
+    }
+
     @Test fun replacementRequiresTheSameFreeCheckpointAndRollsBackWithTheNewDeck() {
         val old = start()
         old.correct()

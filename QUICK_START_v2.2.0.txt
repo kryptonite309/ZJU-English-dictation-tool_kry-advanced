@@ -1,0 +1,68 @@
+﻿大英默写器 KRY 增强版 v2.2.0  |  初次使用
+
+1. 在 Windows 64 位系统中右键点击完整包，选择“全部解压”，放到可写的新文件夹。
+2. 确认 main.exe 与 data 在同一层，双击 main.exe。可从主界面「帮助」重新体验五步教程。
+3. 首次练习可在「设置 → 自由练习」选择「词书与单元」。左边换书，右边勾选单元。按住 Shift 点击末项可跨书连选。
+4. 在「答题选项 → 答错后」选择立即重练、列表末尾重练或不再重练。点「保存并开始」从第一题开始练习。
+5. 例句要写出句中的实际词形。留空按 Enter 看提示，写好按 Enter 提交。答错后先看订正，再按 Enter 继续。绿色显示正确答案，红色标记错误输入。
+6. 按 Esc 暂停。Ctrl + J 打开学习中心，可查看每日目标、智能复习、拼写复盘、学习足迹，也能导入个人词书。
+
+默认配色为经典黑白。可在「设置 → 外观」预览其他配色，在设置中按 Ctrl + F 搜索选项。
+主学习功能可离线使用。运行需要 .NET Framework 4.8。内置词书的听写和朗读不需要联网或另装语音包。
+请保留整个程序文件夹。迁移前退出程序，再把文件夹完整复制到新位置。
+已有学习记录请使用升级包。完整包不含个人记录和背景视频。
+
+v2.2.0 离线语音和斩词
+
+1. 在「设置 → 单词朗读」启用朗读，选择美音 Heart 或英音 Emma，点「试听 consequently」检查音量和语速。保存设置后，学习中默认按 Ctrl + R 重听。
+2. 自动模式优先使用内置美音。升级前指定的 Windows 音色会保留。导入的词条缺少录音时，程序会尝试 Windows 英语语音。
+3. 按 Alt + J 或点「斩」把当前词标为已掌握。底部出现短暂的金色印章，可以直接答下一题。斩词不算答对。误操作可在练习中按 Ctrl + Z 撤销。快捷键以个人设置为准。
+
+自由练习
+
+首页选「自由练习」，点「练习设置」。选好范围后点「保存并开始」或按 Ctrl + Enter，进入第一题。也可用 main.exe --free-settings 直达练习设置。
+同时只保留一份普通自由练习题单。有未完成的题单时，点「结算并开始」才会结束上轮。未答题不计错，零作答不计正确率。确认结算后旧题单不能继续。
+点「返回设置」或按 Esc 会保留旧进度和当前勾选。点「仅保存」或按 Ctrl + S 保存选项，继续原题单。若已启用结束前备份，备份失败时会保留原题单。
+专项补练、每日学习各自保存。例句覆盖与补练规则延续 v2.1.1。
+
+例句补练
+
+只勾选例句填空时，缺少可用填空的词会自动改练拼写。已选拼写或听写时不再重复加题。
+设置页上方显示去重、筛选后的覆盖词数与总题数。同一个词可以有多道例句题。
+上次暂停的自由练习保留原题单和草稿。要补练旧范围，打开「设置 → 自由练习」，选回原来的单元和练习内容，点击「只补缺例句词」。设置会保存，并单独开启一轮拼写。补练范围依据当前词书和已掌握状态计算。
+单词因已掌握或练习内容筛选而未入选时，请先核对自己的范围与筛选设置。
+
+覆盖检查示例
+
+同时选中 book3 的 unit5-1 到 unit7-2，练习内容选全部，仅勾选例句填空。使用内置词书、范围内尚无已掌握词时，应覆盖 272 个不同词条，其中 48 个使用拼写补题。Windows 普通词书练习会自动排除已掌握词。若此前只练过填空，可点「只补缺例句词」，单独补练这部分。
+
+新版说明
+https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/blob/v2.2.0/RELEASE_NOTES_v2.2.0.md
+
+此前版本的更新与迁移说明（v1.4.3 到 v2.1.0）
+https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/blob/v2.1.0/RELEASE_NOTES_v2.1.0.md
+
+数据来源
+book2 和 book3 来自课程教材，供校内非商业学习交流，权利归相应权利人。
+词性映射取自 ECDICT，经精简和校对。项目地址 https://github.com/pangdahua/ECCEDICT
+
+MIT License
+Copyright (c) 2025 Linwei
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

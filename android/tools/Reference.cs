@@ -44,25 +44,7 @@ namespace EnglishDictationTool
                     {
                         all.Add(w);
                         var q = ExampleCloze.Questions(w).Select(x => new[] { x.prompt, x.answer }).ToArray();
-                        // Three malformed CSV rows in the supplied books shift the definition.
-                        // Keep desktop fixtures untouched. Only repair the Android display/quiz rows.
-                        string meaning = w.chinese, examples = w.examples;
-                        if (w.english == "Maine" && meaning == "/meɪn/")
-                        {
-                            meaning = examples;
-                            examples = "";
-                        }
-                        if (meaning == "etc." && (w.english == "rise to prominence / fame / power"
-                            || w.english == "cheat death / fate"))
-                        {
-                            meaning = examples;
-                            examples = w.english.StartsWith("rise", StringComparison.Ordinal)
-                                ? "e.g. She played an important supporting role in the family as her husband [[rose to fame]] as an actor."
-                                : "e.g. Could you explain to us how you [[cheated]] death at every stage of the journey?";
-                        }
-                        var mobile = new WordEntry {english = w.english, chinese = meaning, examples = examples};
-                        var sample = ExampleCloze.Questions(mobile).Select(x => new[] { x.prompt, x.answer }).ToArray();
-                        rows.Add(new object[] { w.english, meaning, w.partOfSpeech, sample, examples });
+                        rows.Add(new object[] { w.english, w.chinese, w.partOfSpeech, q, w.examples });
                         clozes.Add(new object[] { w.english, w.examples, q });
                     }
                     catalog.Add(new object[] {book, unit, rows});

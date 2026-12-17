@@ -184,6 +184,7 @@ interface StudyDao {
 
     @Insert fun insert(row: Undo)
     @Query("SELECT * FROM undos WHERE session=:id ORDER BY seq DESC LIMIT 1") fun lastUndo(id: String): Undo?
+    @Query("SELECT * FROM undos WHERE session=:id ORDER BY seq DESC LIMIT 5") fun recentUndo(id: String): List<Undo>
     @Query("SELECT count(*) FROM undos WHERE session=:id") fun undoCount(id: String): Int
     @Query("DELETE FROM undos WHERE seq=:seq") fun discard(seq: Long)
     @Query("DELETE FROM undos WHERE session=:id") fun forget(id: String)

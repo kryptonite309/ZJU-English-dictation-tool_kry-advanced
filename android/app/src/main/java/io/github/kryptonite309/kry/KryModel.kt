@@ -17,7 +17,7 @@ enum class Page(val title: String) {
     APPEAR("外观"), BACKUP("备份与恢复"), GRADING("答题与归档"), GUIDE("新手练习"), ABOUT("关于"), WALL("背景预览")
 }
 data class Route(val page: Page, val arg: String = "", val extra: String = "")
-data class HistoryData(val run: Run, val deck: Deck, val attempts: List<Attempt>)
+data class HistoryData(val run: Run, val deck: Deck, val attempts: List<Attempt>, val lastMaster: FinalMaster? = null)
 data class WordInfo(val word: Word, val history: List<Attempt>)
 data class ImportState(val sheet: Sheet, val name: String, val book: String, val unit: String, val mapping: List<Int>,
     val header: Boolean, val batch: ImportBatch)
@@ -34,6 +34,7 @@ class Game(data: PlayData) {
     val earned = data.today.toMutableSet()
     var since = 0L
     var burst: String? = null
+    var lastMaster: FinalMaster? = null
     var goalJustMet = false
     fun tick() {
         if (since == 0L && run.ended == 0L) since = SystemClock.elapsedRealtime()

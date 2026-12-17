@@ -2,7 +2,13 @@
 
 ## 构建
 
-在 Windows x64 上运行 Windows PowerShell 5.1，使用系统 .NET Framework 的 C# 编译器、Windows Forms、WPF、System.Speech 和压缩组件。运行时无需 Node、Python、浏览器或独立数据库。项目没有外部包还原步骤。
+在 Windows x64 上运行 Windows PowerShell 5.1，使用系统 .NET Framework 的 C# 编译器、Windows Forms、WPF、System.Speech 和压缩组件。运行时无需 Node、Python、浏览器或独立数据库。Windows 构建没有外部包还原步骤。请保留 `android/app/src/main/assets/` 下的 `voices.kry` 与 `voice-index.json`、根目录第三方声明和 `third_party/Concentus/`，无需安装 Android SDK 即可编译桌面版。
+
+### 双端语音
+
+两端读取同一组 Ogg Opus 片段，单词和索引在 [Android 目录](android/README.md)维护。Windows 构建会校验[解码库](third_party/Concentus/README.md)并嵌入资源。桌面端按 48 kHz 解码，使用 Opus 时基裁去开头预留和尾部填充。切题会取消上一条请求，后台解码结束后也要核对是否仍为当前题。只缓存最近六段原始采样。
+
+`Run-Stability.ps1` 的 `voice-pack` 用公开词书逐个检查读音索引，抽查实际波形、音色、调速、按键和动效。手机端的全量解码方法见 [Android 测试说明](android/README.md)。
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
@@ -53,13 +59,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Measure-Flow.ps1
 
 `tests/Run-Stability.ps1` 在全新临时目录中生成合成数据，覆盖历史版本、精度滚轮、暂停恢复、词组判定、离线统计、普通与专项练习切换、单题单结算确认、跨书范围与连选、错题循环和撤销、控件重绘和红绿反馈、词库导入、保存中断、备份恢复、视频循环和资源回收。结束时输出 `result.json` 路径及正式程序 SHA-256。`-SkipVideo` 只用于缩短本地迭代，正式发布跑完整套。
 
-在另一份空目录中解压已核验的 v1.4.3、v2.0.0、v2.1.0 或 v2.1.1 升级包，指定其中的程序路径即可运行往返测试。探针为每一步创建独立进程，只操作自动生成的测试词库。
+在另一份空目录中解压已核验的 v1.4.3、v2.0.0、v2.1.0、v2.1.1 或 v2.1.2 升级包，指定其中的程序路径即可运行往返测试。探针为每一步创建独立进程，只操作自动生成的测试词库。
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Run-UpgradeRoundTrip.ps1 -PreviousExe 'C:\QA\v1.4.3\main.exe'
 ```
 
-## v2.1.2 正式版打包
+## v2.2.0 正式版打包
 
 在公开源码根目录运行。完整回归会打印一个全新的 `Kry-Regression-…` 目录，使用其中经过回归验证的程序打包。将下例中的路径改为该次测试输出路径。
 
@@ -73,7 +79,9 @@ powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\package.ps1 -Rele
 powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\Check-Package.ps1 -ReleaseBinary $exe -CheckExplorer
 ```
 
-默认写入 `_build/packages/v2.1.2`，可用 `-OutputDirectory` 指定其他目录。完整包与升级包共享同一程序。打包脚本按允许清单读取公开词书、说明和保护标记。检查时同时核对程序集版本、产品版本、入口点和体验版标志。公开词书、词性表和保护标记沿用 v2.0.0 的内容指纹。
+默认写入 `_build/packages/v2.2.0`，可用 `-OutputDirectory` 指定其他目录。完整包与升级包共享同一程序。打包脚本按允许清单读取公开词书、说明和保护标记。检查时同时核对程序集版本、产品版本、入口点和体验版标志。公开词书、词性表和保护标记沿用 v2.0.0 的内容指纹。
+
+双端合并发布时，先独立检查两个 Windows 压缩包和签名 APK，再将三者复制到新的发布目录。在该目录生成包含三个文件的 `SHA256SUMS.txt`，每行写小写 SHA-256、两个空格及文件名。最新发布的标签使用 Windows 版本号，升级包文件名与清单名需和 `UpdateService` 一致。用 `.\tests\Check-Package.ps1 -JointRelease -OutputDirectory <联合发布目录> -ReleaseBinary <已测试程序路径>` 同时验证三个校验值及升级流程。APK 签名和内容另用 `android/tools/check_apk.py` 核对。
 
 验收脚本检查压缩包内的每个条目，执行隔离自检，并模拟升级成功和失败回退。`-CheckExplorer` 还会通过 Windows 资源管理器实际解压。GitHub 正式发布时同时提供 `-full.zip`、`-upgrade.zip` 和 `SHA256SUMS.txt`。发布后重新下载到独立目录，指定该目录为 `-OutputDirectory` 再次执行检查。
 

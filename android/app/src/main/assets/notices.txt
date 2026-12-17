@@ -1,5 +1,5 @@
-大英默写器 KRY 增强版 · Android 1.0.2
-本地安装与学习交流版
+大英默写器 KRY 增强版 · Android 1.1.0
+离线学习交流版
 
 桌面项目
 https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced

@@ -227,7 +227,7 @@ fun KryActivity.finishReport(id: String) {
     vm.work("正在结算", {
         val run = requireNotNull(dao.run(id))
         val deck = vm.game?.deck ?: deck(id)
-        Pair(overview(), HistoryData(run,deck,dao.attempts(id)))
+        Pair(overview(), HistoryData(run,deck,dao.attempts(id),vm.game?.lastMaster?.takeIf { it.closed == run }))
     }) { result ->
         vm.dashboard = result.first
         vm.history = result.second

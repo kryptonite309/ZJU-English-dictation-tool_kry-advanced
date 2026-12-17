@@ -45,6 +45,7 @@ namespace EnglishDictationTool
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 if (args.Contains("video")) Video();
+                else if (args.Contains("voice-pack")) VoiceAndMastery();
                 else if (args.Contains("books")) CrossBooks();
                 else if (args.Contains("coverage")) Coverage();
                 else if (args.Contains("quick-start")) QuickStart();
@@ -690,6 +691,8 @@ namespace EnglishDictationTool
                 Call(form, "MasterCurrentWord");
                 Check(notebooks.GetNotebook(first) == Notebooks.Mastered && engine.CurrentIndex == 2,
                     "master skips all modes for the word");
+                Check(Field<ModernProgressBar>(form, "freeProgress").AccessibleName.Contains("已掌握"),
+                    "mastery feedback stays visible on the next question");
                 Call(form, "UndoStudy");
                 var queued = engine.ExportState();
                 Check(queued.currentIndex == 0 && queued.deck[0].english == "apple"

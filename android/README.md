@@ -1,6 +1,10 @@
-# 大英默写器 KRY 增强版 · Android 1.0.2
+# 大英默写器 KRY 增强版 · Android 1.1.0
 
 原生 Kotlin 和 Android Views，最低 Android 8.0（API 26），目标 API 36。手机和平板使用同一个 APK。Android 端独立保存，程序不申请联网权限，不读取 Windows 存档。系统文件选择器可自行选择本机目录。
+
+[下载签名 APK](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.2.0/KRY-Dictation-Android-v1.1.0.apk) · [核对 SHA-256](https://github.com/kryptonite309/ZJU-English-dictation-tool_kry-advanced/releases/download/v2.2.0/SHA256SUMS.txt) · [双端更新说明](../RELEASE_NOTES_v2.2.0.md)
+
+升级前先导出完整备份。使用同一签名的旧版可以直接安装新版，请保留旧应用和它的数据。Windows 与手机各存一份进度。
 
 ## 先试一轮
 
@@ -12,6 +16,8 @@
 - 自由练习会显示本轮覆盖词数和自动补拼写的词数。只选例句填空时，缺少有效填空的词自动改练拼写。若已选听写或拼写，不会给同一个词重复补题。点「只补缺例句的词」可针对所选范围单练，不会替换暂停的自由练习。升级后恢复旧题单仍按原顺序，重新开始的一轮才会使用新规则。
 - 空回车给提示，有文字才判题。答对直接进入下一题。答错先查看自己的答案和差异，再按回车确认。自由练习默认把原题排到末尾，也可以立即重练或只练一次。
 - 点左上角暂停，右上角可以撤销、收藏或提前结算。跳过与「斩」是单独的操作，字母 `a` 始终作为文本处理。只有手工指定才会进入已掌握。
+- 点「斩」就能继续答题，顶部短暂显示金色印章和刚斩的词。连续双击有保护，开着振动反馈时会有触感。系统关闭动画时显示静态印章。
+- 误点后按右上方的撤销箭头。若斩掉最后一词，请在当前结算页点「撤销这次斩」。会恢复原题、输入草稿与原归属，也可继续撤回前面的操作。离开结算页后可在单词本修改归属。
 - 统计使用本机 04:01 分日。同一天答对同一词仅计一次，订正也计入目标。首答正确率只看实际作答的每道题的第一次提交。
 
 ## 保存、迁移和恢复
@@ -25,7 +31,7 @@
 - 内置 book2、book3 共 32 单元，单元内去重后 1,551 条，全局合并得 1,544 个不同词条。转制时修正三行已核对的原始列错位，保留词条标识。单元中共有 1,489 道可用填空。
 - 「单词本 → 词书管理」可以导入 TXT、CSV、TSV 或 XLSX。使用英文、中文、词性和例句四列，前两列必需。例句可写 `She [[overeats]] when nervous.`。同一单元内合并重复词，不能覆盖内置书或已有单元。
 - 单次导入最多 8 MiB、10,000 个数据行、32 列、每格 8,192 字符。XLSX 取首个可见工作表并跳过公式行。除单文件限制，还按本机应用堆容量预留词库空间，超过安全预算时整批拒绝写入。
-- 两套离线合成语音使用 [Kokoro v1.0](https://huggingface.co/hexgrad/Kokoro-82M) 的 [af_heart 与 bf_emma](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md)。缺失的自导词使用设备已安装的离线英语语音。无可用音色时会提示，未作答的听写题可临时切为拼写。
+- 两套离线合成语音使用 [Kokoro v1.0](https://huggingface.co/hexgrad/Kokoro-82M) 的 [af_heart 与 bf_emma](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md)。导入新词没有内置录音时，使用设备已安装的离线英语语音。无可用音色时会提示，未作答的听写题可临时切为拼写。
 - 词书、词性、语音和运行库的来源见 [离线声明](app/src/main/assets/notices.txt)。个人本地学习版，不代表原项目。请勿将现有词书视作已经取得公开分发授权。
 
 ## 构建
