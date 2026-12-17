@@ -47,6 +47,7 @@ namespace EnglishDictationTool
                 if (args.Contains("video")) Video();
                 else if (args.Contains("books")) CrossBooks();
                 else if (args.Contains("coverage")) Coverage();
+                else if (args.Contains("quick-start")) QuickStart();
                 else
                 {
                     Directory.CreateDirectory("data/book-test");

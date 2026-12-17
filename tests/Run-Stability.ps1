@@ -25,7 +25,13 @@ function New-IsolatedTestFolder([string]$Name) {
 function Invoke-IsolatedTest([string]$Name, [string]$Program, [string[]]$Arguments) {
     $folder = Split-Path -Parent $Program
     $quoted = ($Arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
-    $process = Start-Process -FilePath $Program -ArgumentList $quoted -WorkingDirectory $folder -WindowStyle Hidden -PassThru -RedirectStandardOutput "$folder\stdout.log" -RedirectStandardError "$folder\stderr.log"
+    # An open output log inside the test profile can block the actual backup.
+    $logs = $folder
+    if ($Name -eq 'quick-start') {
+        $logs = Join-Path $qa 'quick-start-logs'
+        [void][IO.Directory]::CreateDirectory($logs)
+    }
+    $process = Start-Process -FilePath $Program -ArgumentList $quoted -WorkingDirectory $folder -WindowStyle Hidden -PassThru -RedirectStandardOutput "$logs\stdout.log" -RedirectStandardError "$logs\stderr.log"
     # Windows PowerShell 5 can lose the exit code unless the handle is opened before waiting.
     $null = $process.Handle
     if (!$process.WaitForExit(120000)) {
@@ -34,7 +40,7 @@ function Invoke-IsolatedTest([string]$Name, [string]$Program, [string[]]$Argumen
     }
     $process.WaitForExit()
     if ($process.ExitCode -ne 0) {
-        Get-Content "$folder\stderr.log" -Tail 12
+        Get-Content "$logs\stderr.log" -Tail 12
         if (Test-Path -LiteralPath "$folder\main-error.log") { Get-Content "$folder\main-error.log" -Tail 12 }
         throw "Failed $Name, code $($process.ExitCode). Inspect $folder"
     }
@@ -78,7 +84,7 @@ Set-Content -LiteralPath "$folder\data\book-test\u1.csv" -Encoding UTF8 -Value @
 & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /r:System.Web.Extensions.dll "/out:$folder\PauseProbe.exe" "$PSScriptRoot\PauseHintRegressionProbe.cs"
 if ($LASTEXITCODE -ne 0) { throw 'Pause probe compilation failed.' }
 Invoke-IsolatedTest 'pause' "$folder\PauseProbe.exe" @("$folder\main.exe",$folder)
-foreach ($name in 'functional','bindings','archives','flow','palettes','books','coverage','retry','video','soak') {
+foreach ($name in 'functional','bindings','archives','flow','palettes','books','coverage','quick-start','retry','video','soak') {
     if ($SkipVideo -and $name -in 'video','soak') { continue }
     $folder = New-IsolatedTestFolder $name
     Copy-Item -LiteralPath "$build\StabilityTests.exe" -Destination $folder

@@ -157,6 +157,8 @@ namespace EnglishDictationTool
             coverageDelay.Stop();
             if (settingsPanel.Parent == null || !settingsPanel.Visible) return;
             coveragePractice.Enabled = false;
+            var form = settingsPanel.FindForm() as StudySettingsForm;
+            if (form != null) form.UpdateStartAvailability(true);
             coverageSummary.Text = "正在核对练习范围…";
             coverageDelay.Start();
         }
@@ -172,6 +174,7 @@ namespace EnglishDictationTool
         private void RefreshCoverage()
         {
             if (settingsPanel.Parent == null || !settingsPanel.Visible) return;
+            var form = settingsPanel.FindForm() as StudySettingsForm;
             var draft = new StudySettings();
             CollectFreeSettingsControls(draft, true);
             coveragePractice.Enabled = false;
@@ -193,11 +196,13 @@ namespace EnglishDictationTool
                 coveragePractice.Text = preview.Missing.Count > 0
                     ? "只补缺例句词 (" + preview.Missing.Count + ")" : "只补缺例句词";
                 coveragePractice.Enabled = preview.Words > 0 && preview.Missing.Count > 0;
+                if (form != null) form.UpdateStartAvailability(preview.Words > 0);
             }
             catch (Exception ex)
             {
                 if (!(ex is System.IO.IOException || ex is UnauthorizedAccessException ||
                     ex is System.IO.InvalidDataException || ex is ArgumentException)) throw;
+                if (form != null) form.UpdateStartAvailability(false);
                 coverageSummary.Text = "词书读取失败，请检查词库文件。";
                 coveragePractice.Text = "只补缺例句词";
             }
@@ -444,7 +449,7 @@ namespace EnglishDictationTool
             rangeSummary.Text = FreeRangeSummary();
             QueueCoverage();
             bool active = regularPractice.Current != null && regularPractice.Current.active;
-            rangeHint.Text = active ? "新范围下轮生效，Shift 可连选"
+            rangeHint.Text = active ? "仅保存时下轮生效，Shift 可连选"
                 : rangeAnchor != null ? (rangeAnchor.Selected.Contains(rangeAnchor.Units[anchorUnit])
                     ? "按住 Shift 点末项可连续勾选" : "按住 Shift 点末项可连续取消")
                 : multi ? "切换词书保留勾选，Shift 可连选" : "按住 Shift 可连续勾选单元";
