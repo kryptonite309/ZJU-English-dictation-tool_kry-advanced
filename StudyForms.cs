@@ -1132,6 +1132,8 @@ namespace EnglishDictationTool
             if (previewReviewIndex >= 0 || quizReviewIndex >= 0) return;
             pronouncer.Stop();
             StudyTask live = feedback == null ? stagedTask : null;
+            bool restore = store.UndoIsMastery;
+            int from = display.ReversalTime;
             WordEntry word = store.Undo();
             if (word == null) return;
             progress.ResetFeedback(ledger.Snapshot(DateTime.Now));
@@ -1140,6 +1142,7 @@ namespace EnglishDictationTool
             feedback = null;
             ShowStep();
             Append("已撤销：" + GameEngine.CleanEnglish(word) + "；当前题不变，下题重做该词。", Theme.Text);
+            if (restore) display.ShowMastery(GameEngine.CleanEnglish(word), store.Settings.reduceMotion, from);
         }
 
         private void ShowFeedback()

@@ -2572,6 +2572,8 @@ namespace EnglishDictationTool
             bool atEnd = !practice.Current.active && engine.CurrentIndex == engine.CurrentDeck.Count
                 && ((awaitingFreeSummary && currentWord == null) || freeFeedback != null);
             if (!practice.Current.active && !atEnd) return;
+            bool restore = practice.UndoIsMastery(notebooks);
+            int from = logArea.ReversalTime;
             WordEntry word = null;
             ProgressFiles.Run(projectRoot, delegate
             {
@@ -2600,6 +2602,7 @@ namespace EnglishDictationTool
                 freeProgress.ResetFeedback(ledger.Snapshot(DateTime.Now));
                 UpdateDailyButtons();
                 UpdateFreeHistoryButtons();
+                if (restore) logArea.ShowMastery(GameEngine.CleanEnglish(word), study.Settings.reduceMotion, from);
             }
             AppendToLog(word == null ? "当前练习没有可安全撤销的操作。" :
                 "已撤销：" + GameEngine.CleanEnglish(word), "normal");
@@ -3830,8 +3833,8 @@ namespace EnglishDictationTool
                 + "• /clear 清空画面，/clc 经确认并备份后清空错题本。\n"
                 + "• 手动结束新学时，未完成词回到候选范围，已提交的答案仍保留。\n"
                 + "• 设置里按 Ctrl + F 搜索，Ctrl + S 保存。打开“外观”可预览四套配色并编辑字体与壁纸。\n"
-                + "• " + ShortcutText(notebooks.MasteryShortcut) + " 斩词。题面中央会显示刚掌握的词，可以直接输入下一题。\n"
-                + "• 在“每日计划 → 计时与动效”打开“减少动效”，斩词改用静态印章，答对和达标提示仍会保留。\n\n"
+                + "• " + ShortcutText(notebooks.MasteryShortcut) + " 斩词。字母会在题面中央被切开，撤销斩词时会重新拼合。可直接输入下一题。\n"
+                + "• 在“每日计划 → 计时与动效”打开“减少动效”，斩词和还原改用静态提示，答对和达标提示仍会保留。\n\n"
                 + "离线和备份\n"
                 + "日常学习、复盘和词书导入均在本机运行。听写自带美音和英音。" + ShortcutText((Keys)keys.manualBackupKey) + " 可手动备份，"
                 + "迁移电脑前请先退出并复制整个程序目录。\n\n"

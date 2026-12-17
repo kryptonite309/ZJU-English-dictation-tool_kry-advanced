@@ -761,6 +761,15 @@ namespace EnglishDictationTool
         public StudyList ActiveFor(string kind) { return state.lists.FirstOrDefault(x => x.kind == kind
             && x.status == "active"); }
         public bool HasAnyActive { get { return state.lists.Any(x => x.status == "active"); } }
+        internal bool UndoIsMastery
+        {
+            get
+            {
+                var top = state.undo.LastOrDefault();
+                return top != null && (top.mode ?? "").StartsWith("master:", StringComparison.Ordinal);
+            }
+        }
+
         public int UndoCount
         {
             get

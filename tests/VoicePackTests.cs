@@ -110,7 +110,7 @@ namespace EnglishDictationTool
                 Check(status.AccessibleName.Contains("上题正确"), "answer replaces old mastery feedback");
                 status.ShowMastered("apple",null,false);
                 status.ResetFeedback(null);
-                Check(!timer.Enabled && status.AccessibleName=="学习进度", "undo cancels the stamp");
+                Check(!timer.Enabled && status.AccessibleName=="学习进度", "undo resets the mastery footer");
             }
 
             var notebooks = new NotebookStore(root);
@@ -146,18 +146,73 @@ namespace EnglishDictationTool
                 var canvas = Field<StyledCanvas>(form, "display");
                 PaintCanvas(canvas);
                 int passes = canvas.LayoutPasses;
-                Pump(150);
-                Capture(form, "daily-stamp");
+                Pump(336);
+                Capture(form, "daily-slash");
                 Check(Field<MasteryBurst>(canvas, "mastery") != null && canvas.LayoutPasses == passes
                     && !canvas.ContentText.Contains(GameEngine.CleanEnglish(first)),
-                    "daily stamp uses the visible canvas without changing the next word or its layout");
-                Call(form,"Undo");
+                    "daily slash uses the visible canvas without changing the next word or its layout");
+                typeof(StudySessionForm).GetMethod("ProcessCmdKey", flags).Invoke(form,
+                    new object[] { new Message(), (Keys)study.Settings.undoKey });
                 Check(notebooks.GetNotebook(first)!=Notebooks.Mastered && status.AccessibleName=="学习进度"
-                    && Field<MasteryBurst>(canvas, "mastery") == null,
-                    "daily undo restores the original card and clears the stamp");
+                    && Field<MasteryBurst>(canvas, "mastery").Restoring
+                    && Field<MasteryBurst>(canvas, "mastery").Frame(0) < MasteryBurst.End,
+                    "daily undo reverses an in-flight cut from its current frame");
+                PaintCanvas(canvas);
+                Pump(190);
+                Capture(form, "daily-restore");
             }
+            CutGeometry();
             MasteryOnCanvas();
             FreeMastery();
+            FavoriteMasteryUndo();
+        }
+
+        private static double SignedArea(List<SlicedWord.Piece> parts)
+        {
+            double area = 0;
+            foreach (var piece in parts)
+                foreach (var ring in piece.Rings)
+                {
+                    PointF a = ring.Last();
+                    foreach (var b in ring) { area += (double)a.X * b.Y - (double)a.Y * b.X; a = b; }
+                }
+            return area / 2;
+        }
+
+        private static void CutGeometry()
+        {
+            foreach (string word in new[] { "a", "consequently", "tumour", "over the course of something", "école", "\u200b" })
+                using (var shape = new SlicedWord(word))
+                {
+                    double area = SignedArea(shape.Stage(0));
+                    bool exact = Math.Abs(area) > 10;
+                    for (int i = 1; i <= shape.Cuts.Length; i++)
+                        exact &= Math.Abs(SignedArea(shape.Stage(i)) - area) < .12;
+                    Check(exact && shape.Stage(shape.Cuts.Length).Count > 10,
+                        "successive cuts preserve glyph area and holes for " + word);
+                }
+
+            // Compare the same instant in two separately constructed effects,
+            // after the blade has passed, when all pieces are freely rotating.
+            using (var slash = new MasteryBurst("consequently", false))
+            using (var undo = new MasteryBurst("consequently", false, MasteryBurst.End))
+            using (var a = new Bitmap(840, 340))
+            using (var b = new Bitmap(a.Width, a.Height))
+            {
+                using (var g = Graphics.FromImage(a)) slash.Draw(g, a.Size, undo.Frame(190));
+                using (var g = Graphics.FromImage(b)) undo.Draw(g, b.Size, 190);
+                bool same = true;
+                int visible = 0;
+                for (int y = 0; y < a.Height; y += 3)
+                    for (int x = 0; x < a.Width; x += 3)
+                    {
+                        var pixel = a.GetPixel(x, y);
+                        same &= pixel == b.GetPixel(x, y);
+                        if (pixel.R > 100) visible++;
+                    }
+                Check(same && visible > 200 && undo.Frame(undo.Duration - 1) == 0,
+                    "restored shards retrace the exact positions and rotations to an intact word");
+            }
         }
 
         private static void MasteryOnCanvas()
@@ -176,29 +231,29 @@ namespace EnglishDictationTool
                 using (var image = new Bitmap(canvas.Width, canvas.Height))
                 {
                     canvas.DrawToBitmap(image, canvas.ClientRectangle);
-                    int gold = 0;
+                    int lit = 0;
                     for (int y = 100; y < 325; y += 3)
                         for (int x = 220; x < 780; x += 3)
                         {
                             var pixel = image.GetPixel(x, y);
-                            if (pixel.R > 190 && pixel.G > 115 && pixel.R - pixel.B > 50) gold++;
+                            if (pixel.R > 190 && pixel.G > 200 && pixel.B >= pixel.R) lit++;
                         }
-                    Check(gold > 420, "large gold seal is visible in the middle of the question area");
+                    Check(lit > 800, "large cut letters are visible in the middle of the question area");
                 }
                 int passes = canvas.LayoutPasses;
                 Pump(940);
                 Check(!canvas.Moving && canvas.LayoutPasses == passes && Field<MasteryBurst>(canvas, "mastery") == null,
-                    "expired mastery frees its bitmap and stops the existing animation timer");
+                    "expired mastery frees the letter paths and stops the existing animation timer");
                 form.ClientSize = new Size(480, 196);
                 canvas.ShowMastery("during / in / throughout / over the course of sth.", true);
                 Capture(canvas, "central-reduced");
                 var timer = Field<Timer>(canvas, "transition");
-                Check(Field<MasteryBurst>(canvas, "mastery").Still && timer.Interval >= 700,
+                Check(Field<MasteryBurst>(canvas, "mastery").Still && timer.Interval >= 500,
                     "reduced motion uses one still frame and a dismissal timer");
                 form.ClientSize = new Size(660, 280);
                 PaintCanvas(canvas);
                 Pump(810);
-                Check(!canvas.Moving, "still stamp also disappears");
+                Check(!canvas.Moving, "still confirmation also disappears");
                 canvas.ShowMastery("epic", false);
                 PaintCanvas(canvas);
                 Check(timer.Interval == 15, "motion resumes after leaving reduced mode");
@@ -206,6 +261,27 @@ namespace EnglishDictationTool
                 Check(!canvas.Moving && Field<MasteryBurst>(canvas, "mastery") == null,
                     "hiding the owner clears pending mastery");
             }
+        }
+
+        private static void FavoriteMasteryUndo()
+        {
+            string dir = Path.Combine(root, "undo-favorite");
+            Directory.CreateDirectory(dir);
+            var notebooks = new NotebookStore(dir);
+            var practice = new PracticeStore(dir);
+            var engine = new GameEngine(new DataLoader(Path.Combine(root, "data")), notebooks);
+            var word = new WordEntry { english = "familiar", chinese = "熟悉的" };
+            notebooks.Master(word);
+            engine.StartDeck(new List<WordEntry> { word, word, word }, false, false, true, null, false, true, true);
+            practice.Begin(engine);
+            practice.RecordAction(engine, notebooks, 5, delegate
+            {
+                bool removed;
+                engine.SkipWithoutPenalty(out removed);
+            });
+            Check(!practice.UndoIsMastery(notebooks), "skipping a mastered favorite is not a slash");
+            practice.RecordAction(engine, notebooks, 5, delegate { engine.MasterCurrent(); });
+            Check(practice.UndoIsMastery(notebooks), "explicitly slashing a mastered favorite still has an inverse");
         }
 
         private static void FreeMastery()
@@ -234,8 +310,8 @@ namespace EnglishDictationTool
                 window.ClientSize = new Size(1080, 695);
                 Call(main, "MasterCurrentWord");
                 PaintCanvas(canvas);
-                Pump(120);
-                Capture(window, "free-stamp");
+                Pump(395);
+                Capture(window, "free-slash");
                 var first = Field<MasteryBurst>(canvas, "mastery");
                 Check(first != null && engine.GetNextQuestion().english == "tumour" && input.Enabled
                     && !canvas.ContentText.Contains("consequently"), "free mastery runs over a live new question");
@@ -244,9 +320,19 @@ namespace EnglishDictationTool
                     "typing dismisses the effect without consuming the first character or skipping the new word");
                 Call(main, "MasterCurrentWord");
                 PaintCanvas(canvas);
+                Check(new PracticeStore(root).UndoIsMastery(new NotebookStore(root)),
+                    "the existing saved frame identifies a mastery after a restart");
+                Pump(555);
+                Capture(window, "free-shards");
+                int cut = canvas.ReversalTime;
                 Call(main, "UndoStudy");
-                Check(Field<MasteryBurst>(canvas, "mastery") == null && engine.GetNextQuestion().english == "therapy",
-                    "undo removes the stamp even if the current question stays on screen");
+                var rewind = Field<MasteryBurst>(canvas, "mastery");
+                Check(rewind.Restoring && rewind.Frame(0) >= cut && rewind.Frame(0) < MasteryBurst.End
+                    && engine.GetNextQuestion().english == "therapy",
+                    "free undo joins the word while preserving the current question");
+                PaintCanvas(canvas);
+                Pump(120);
+                Capture(window, "free-restore");
                 Call(main, "MasterCurrentWord");
                 var prior = Field<MasteryBurst>(canvas, "mastery");
                 Call(main, "MasterCurrentWord");
@@ -254,10 +340,22 @@ namespace EnglishDictationTool
                 var last = Field<MasteryBurst>(canvas, "mastery");
                 Check(prior != null && last != null && last != prior && Field<string>(last, "word") == "tumour"
                     && !input.Enabled && canvas.ContentText.Contains("本轮完成"),
-                    "rapid mastery replaces the running stamp and confirms the final word");
+                    "rapid mastery replaces the previous cuts and confirms the final word");
+                Pump(1020);
                 Call(main, "UndoStudy");
-                Check(Field<MasteryBurst>(canvas, "mastery") == null && input.Enabled
-                    && engine.GetNextQuestion().english == "tumour", "undo after the last word restores live input");
+                var full = Field<MasteryBurst>(canvas, "mastery");
+                Check(full.Restoring && full.Frame(0) == MasteryBurst.End && input.Enabled
+                    && engine.GetNextQuestion().english == "tumour", "late undo reassembles the last word with live input");
+                PaintCanvas(canvas);
+                Pump(212);
+                Capture(window, "last-rewind");
+                input.Text = "t";
+                Check(!canvas.Moving && input.Text == "t", "typing also dismisses the reversal");
+                Answer(main, "tumour");
+                Check(!practice.UndoIsMastery(Field<NotebookStore>(main, "notebooks")),
+                    "ordinary answers never request reassembly");
+                Call(main, "UndoStudy");
+                Check(Field<MasteryBurst>(canvas, "mastery") == null, "ordinary undo does not play a mastery effect");
                 window.Hide();
             }
         }

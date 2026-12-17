@@ -309,6 +309,20 @@ namespace EnglishDictationTool
             }
         }
 
+        // A skip leaves notebook membership unchanged. An answer adds an attempt.
+        // Check the existing undo frame so a restored session needs no extra state.
+        internal bool UndoIsMastery(NotebookStore notebooks)
+        {
+            var top = state.undo.LastOrDefault();
+            if (top == null || top.word == null || top.attemptsBefore != state.attempts.Count) return false;
+            var current = notebooks.GetRecord(top.word);
+            // Favorite practice can contain a word already marked as mastered.
+            // Only an explicit mastery refreshes its revision. Skipping it does not.
+            return current != null && current.notebook == Notebooks.Mastered
+                && (top.previous == null || top.previous.notebook != Notebooks.Mastered
+                    || top.previous.membershipRevision != current.membershipRevision);
+        }
+
         public WordEntry Undo(GameEngine engine, NotebookStore notebooks, int limit, bool atEnd = false)
         {
             TrimUndo(limit);

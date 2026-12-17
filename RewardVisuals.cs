@@ -244,11 +244,11 @@ namespace EnglishDictationTool
             return TextRenderer.MeasureText(g, text, font, new Size(int.MaxValue, int.MaxValue), TextFlags).Width;
         }
 
-        private static readonly Color Gold = Color.FromArgb(255, 213, 113);
-        private static readonly Color Bronze = Color.FromArgb(39, 35, 29);
+        private static readonly Color Frost = Color.FromArgb(197, 232, 255);
+        private static readonly Color Steel = Color.FromArgb(26, 32, 39);
 
         // The canvas owns the animation. Keep the result and custom prompt legible
-        // in the footer even when typing dismisses the central stamp immediately.
+        // in the footer even when typing dismisses the sliced word immediately.
         private int DrawMastery(Graphics g, int available, int height)
         {
             int h = height - 2, mid = height / 2;
@@ -257,17 +257,17 @@ namespace EnglishDictationTool
             if (width < h + title + 8)
             {
                 TextRenderer.DrawText(g, result, strong, new Rectangle(0, 0, width, height),
-                    Gold, TextFlags | TextFormatFlags.EndEllipsis);
+                    Frost, TextFlags | TextFormatFlags.EndEllipsis);
                 return width;
             }
-            RewardVisuals.Fill(g, new Rectangle(0, 1, width, h), h / 2, Bronze);
-            RewardVisuals.Check(g, h / 2, mid, h * .28f, Gold);
-            TextRenderer.DrawText(g, result, strong, new Rectangle(h, 0, title, height), Gold, TextFlags);
+            RewardVisuals.Fill(g, new Rectangle(0, 1, width, h), h / 2, Steel);
+            RewardVisuals.Check(g, h / 2, mid, h * .28f, Frost);
+            TextRenderer.DrawText(g, result, strong, new Rectangle(h, 0, title, height), Frost, TextFlags);
             int divider = h + title + 10;
             int remaining = width - divider - 20;
             if (remaining > 20)
             {
-                using (var pen = new Pen(Color.FromArgb(120, Gold)))
+                using (var pen = new Pen(Color.FromArgb(120, Frost)))
                     g.DrawLine(pen, divider, h / 4, divider, h * 3 / 4);
                 TextRenderer.DrawText(g, detail, normal, new Rectangle(divider + 9, 0, remaining, height),
                     Color.White, TextFlags | TextFormatFlags.EndEllipsis);
@@ -334,7 +334,7 @@ namespace EnglishDictationTool
             int barHeight = Math.Min(8, Math.Max(3, Height / 6));
             int textHeight = Height - barHeight - 6;
             float pulse = clock.IsRunning ? (float)Math.Max(0, 1 - clock.Elapsed.TotalMilliseconds / HighlightMs) : 0;
-            Color accent = mastered ? Gold : result.Length == 0 ? RewardVisuals.Accent : Theme.AnswerColor(!incorrect);
+            Color accent = mastered ? Frost : result.Length == 0 ? RewardVisuals.Accent : Theme.AnswerColor(!incorrect);
             RewardVisuals.Track(g, new Rectangle(1, Height - barHeight - 2, Width - 2, barHeight),
                 DisplayedFraction, ModernUI.Blend(RewardVisuals.Accent, accent, pulse));
             if (textHeight < 14) return;
