@@ -46,6 +46,7 @@ namespace EnglishDictationTool
                 Application.SetCompatibleTextRenderingDefault(false);
                 if (args.Contains("video")) Video();
                 else if (args.Contains("books")) CrossBooks();
+                else if (args.Contains("coverage")) Coverage();
                 else
                 {
                     Directory.CreateDirectory("data/book-test");

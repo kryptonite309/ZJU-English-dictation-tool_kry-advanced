@@ -872,7 +872,7 @@ namespace EnglishDictationTool
             if (settings.timerPrecision != "millisecond") settings.timerPrecision = "minute";
         }
 
-        private static List<string> NormalizeTaskOrder(IEnumerable<string> order)
+        internal static List<string> NormalizeTaskOrder(IEnumerable<string> order)
         {
             List<string> result = (order ?? Enumerable.Empty<string>())
                 .Where(x => x == "example" || x == "dictation" || x == "spelling")
@@ -1314,34 +1314,26 @@ namespace EnglishDictationTool
                 if (item.mastered || item.released || notebooks.GetNotebook(item.word) == Notebooks.Mastered) continue;
                 IEnumerable<StudyTask> itemHistory = priorByWord[item.word];
                 List<ExampleQuestion> questions = ExampleCloze.Questions(item.word);
-                bool exampleDone = ExamplesComplete(item.word, itemHistory);
+                bool needSpelling = spelling || ExampleCloze.NeedsSpelling(example, dictation, spelling, questions.Count);
+                bool exampleDone = questions.Count == 0 || ExamplesComplete(item.word, itemHistory);
                 bool dictationDone = itemHistory.Any(x => x.mode == "dictation"
                     && (x.correct || x.mastered));
                 bool spellingDone = itemHistory.Any(x => x.mode == "spelling"
                     && (x.correct || x.mastered));
                 item.exampleComplete = !example || exampleDone;
                 item.dictationComplete = !dictation || dictationDone;
-                item.spellingComplete = !spelling || spellingDone;
+                item.spellingComplete = !needSpelling || spellingDone;
                 foreach (string mode in TaskOrder(list.kind))
                 {
                     if (mode == "example" && example && !exampleDone)
                     {
-                        if (questions.Count == 0)
+                        foreach (ExampleQuestion question in questions)
                         {
-                            List<StudyTask> attempts = itemHistory.Where(x => x.mode == "example").ToList();
-                            list.tasks.Add(CreateTask(item.word, "example",
+                            List<StudyTask> attempts = itemHistory.Where(x => x.mode == "example"
+                                && SameExample(x, question)).ToList();
+                            if (attempts.Any(x => x.correct || x.skipped || x.mastered)) continue;
+                            list.tasks.Add(CreateExampleTask(item.word, question,
                                 attempts.Any(x => !x.correct && !x.skipped), attempts.Count));
-                        }
-                        else
-                        {
-                            foreach (ExampleQuestion question in questions)
-                            {
-                                List<StudyTask> attempts = itemHistory.Where(x => x.mode == "example"
-                                    && SameExample(x, question)).ToList();
-                                if (attempts.Any(x => x.correct || x.skipped || x.mastered)) continue;
-                                list.tasks.Add(CreateExampleTask(item.word, question,
-                                    attempts.Any(x => !x.correct && !x.skipped), attempts.Count));
-                            }
                         }
                     }
                     else if (mode == "dictation" && dictation && !dictationDone)
@@ -1350,7 +1342,7 @@ namespace EnglishDictationTool
                         list.tasks.Add(CreateTask(item.word, "dictation",
                             attempts.Any(x => !x.correct), attempts.Count));
                     }
-                    else if (mode == "spelling" && spelling && !spellingDone)
+                    else if (mode == "spelling" && needSpelling && !spellingDone)
                     {
                         List<StudyTask> attempts = itemHistory.Where(x => x.mode == "spelling").ToList();
                         list.tasks.Add(CreateTask(item.word, "spelling",
@@ -1443,10 +1435,12 @@ namespace EnglishDictationTool
                 bool previewed = list.kind != "new" || list.phase != "preview" || index < list.previewCursor;
                 List<StudyTask> history = (list.history ?? new List<StudyTask>())
                     .Where(x => x.word.Equals(item.word)).ToList();
-                bool exampleDone = !example || ExamplesComplete(item.word, history);
+                bool missing = example && ExampleCloze.First(item.word) == null;
+                bool needSpelling = spelling || ExampleCloze.NeedsSpelling(example, dictation, spelling, missing ? 0 : 1);
+                bool exampleDone = !example || missing || ExamplesComplete(item.word, history);
                 bool dictationDone = !dictation || history.Any(x => x.mode == "dictation"
                     && (x.correct || x.mastered));
-                bool spellingDone = !spelling || history.Any(x => x.mode == "spelling"
+                bool spellingDone = !needSpelling || history.Any(x => x.mode == "spelling"
                     && (x.correct || x.mastered));
                 if (mastered || (previewed && exampleDone && dictationDone && spellingDone)) kept.Add(item);
                 else released.Add(item);
@@ -1509,7 +1503,19 @@ namespace EnglishDictationTool
                         list.taskCursor++;
                         continue;
                     }
-                    EnsureExampleTask(task);
+                    // Older lists can have a placeholder with no cloze. Only convert
+                    // the pending question, leaving recorded answers and drafts intact.
+                    if (task.mode == "example" && !EnsureExampleTask(task)
+                        && ExampleCloze.NeedsSpelling(ModeEnabled(list.kind, "example"),
+                            ModeEnabled(list.kind, "dictation"), ModeEnabled(list.kind, "spelling"), 0))
+                    {
+                        var item = list.items.First(x => x.word.Equals(task.word));
+                        liveRows.Remove(item);
+                        liveRows.Remove(task);
+                        item.exampleComplete = true;
+                        item.spellingComplete = false;
+                        task.mode = "spelling";
+                    }
                     return task;
                 }
                 if (list.retries.Count == 0)
@@ -1781,9 +1787,11 @@ namespace EnglishDictationTool
                 }
                 if (mastered) continue;
                 var wordHistory = history[DataLoader.WordKey(item.word)];
+                bool needSpelling = spelling;
                 if (example)
                 {
                     List<ExampleQuestion> questions = ExampleCloze.Questions(item.word);
+                    needSpelling |= ExampleCloze.NeedsSpelling(example, dictation, spelling, questions.Count);
                     progress.total += questions.Count;
                     foreach (ExampleQuestion question in questions)
                         if (wordHistory.Any(task => task.mode == "example" && task.correct
@@ -1795,7 +1803,7 @@ namespace EnglishDictationTool
                     if (wordHistory.Any(task => task.mode == "dictation" && task.correct))
                         progress.completed++;
                 }
-                if (spelling)
+                if (needSpelling)
                 {
                     progress.total++;
                     if (wordHistory.Any(task => task.mode == "spelling" && task.correct))

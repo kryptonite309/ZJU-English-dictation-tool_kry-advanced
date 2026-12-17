@@ -154,7 +154,7 @@ namespace EnglishDictationTool
                     Description = "点下方按钮，或试试右边的快捷键。\n正式练习暂停时，会自动保存当前题和草稿。" },
                 new OnboardingStep { Chapter = 3, Target = "tab:自由练习", Path = "设置  /  自由练习",
                     Title = "准备好开始练习了",
-                    Description = "左边换书，右边勾单元。按住 Shift 点末项可跨书连选。\n这里仅供预览。到「设置 → 自由练习」调整并保存。" }
+                    Description = "按住 Shift 可跨书连选。设置页上方会显示覆盖词数。\n只选填空时，缺例句的词自动改练拼写，也可单独补练。" }
             };
         }
 
