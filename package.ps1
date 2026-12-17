@@ -2,7 +2,7 @@
 # Build and verify local release assets. No online lookup or upload.
 [CmdletBinding()]
 param(
-    [string]$OutputDirectory = '_build\packages\v2.1.0',
+    [string]$OutputDirectory = '_build\packages\v2.1.1',
     [string]$ReleaseBinary,
     [switch]$CheckExplorer
 )
@@ -21,7 +21,7 @@ if ($PSVersionTable.PSEdition -ne 'Desktop') {
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $root = $PSScriptRoot
-$version = '2.1.0'
+$version = '2.1.1'
 $prefix = "ZJU-English-dictation-tool_kry-advanced-v$version"
 $full = "$prefix-full.zip"
 $upgrade = "$prefix-upgrade.zip"
